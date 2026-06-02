@@ -1,0 +1,638 @@
+/* ===================== VIEWPORT & SAFE AREA ===================== */
+:root {
+  --app-h: 100dvh;
+  --shell-header: 0px;
+  --main-pad-x: clamp(16px, 2.5vw, 28px);
+  --main-pad-y: clamp(16px, 2vw, 24px);
+  --chat-h: clamp(280px, calc(100dvh - 22rem), 560px);
+  --feed-h: clamp(240px, calc(100dvh - 24rem), 540px);
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+  --safe-left: env(safe-area-inset-left, 0px);
+  --safe-right: env(safe-area-inset-right, 0px);
+}
+
+@supports not (height: 100dvh) {
+  :root { --app-h: 100vh; }
+}
+
+html {
+  height: 100%;
+  overflow: hidden;
+}
+
+body, #root {
+  height: var(--app-h);
+  min-height: var(--app-h);
+  overflow: hidden;
+  width: 100%;
+  max-width: 100%;
+}
+
+/* ===================== LAYOUT GRIDS ===================== */
+.office-grid {
+  grid-template-columns: minmax(0, 1fr) minmax(240px, clamp(240px, 26vw, 380px));
+  align-items: start;
+}
+
+.office-grid > .panel {
+  min-width: 0;
+}
+
+.office-grid > .panel:not(.chat) {
+  display: flex;
+  flex-direction: column;
+}
+
+.activity-panel {
+  align-self: start;
+}
+
+.activity-panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.activity-panel-head h3 {
+  margin: 0;
+}
+
+.activity-view-all {
+  font-size: var(--text-sm);
+  font-weight: 500;
+  color: var(--accent);
+  white-space: nowrap;
+}
+
+.activity-view-all:hover {
+  text-decoration: underline;
+}
+
+.activity-view-all-foot {
+  display: block;
+  margin-top: 12px;
+  text-align: center;
+  font-size: var(--text-sm);
+}
+
+.office-grid .activity-feed {
+  flex: none;
+  max-height: min(280px, 36vh);
+  overflow-y: auto;
+}
+
+.office-grid .chat {
+  height: clamp(320px, calc(100dvh - 20rem), calc(100dvh - 280px));
+  min-height: 280px;
+}
+
+.analytics-grid {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 140px), 1fr));
+}
+
+.lobby-single {
+  grid-template-columns: minmax(0, 1fr);
+  width: 100%;
+  max-width: none;
+  margin: 0;
+}
+
+.meeting-layout {
+  width: 100%;
+  min-width: 0;
+}
+
+.meeting-layout .lobby-info {
+  width: 100%;
+  padding: var(--space-8);
+}
+
+.meet-stack {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: flex-start;
+}
+
+.meet-stage > .meet-transcript {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 8px 4px;
+}
+
+.meet-transcript-scroll {
+  flex: 1;
+  min-height: 0;
+  max-height: none;
+  overflow-y: auto;
+}
+
+.btn-block { width: 100%; }
+
+.panel-spaced { margin-bottom: clamp(14px, 2vw, 18px); }
+
+/* Dark-themed scrollbars — no white gutter */
+.main::-webkit-scrollbar,
+.main-body::-webkit-scrollbar,
+.messages::-webkit-scrollbar,
+.feed::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+.main::-webkit-scrollbar-track,
+.main-body::-webkit-scrollbar-track,
+.messages::-webkit-scrollbar-track,
+.feed::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.main::-webkit-scrollbar-thumb,
+.main-body::-webkit-scrollbar-thumb,
+.messages::-webkit-scrollbar-thumb,
+.feed::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--muted) 35%, transparent);
+  border-radius: 99px;
+}
+
+.main::-webkit-scrollbar-thumb:hover,
+.main-body::-webkit-scrollbar-thumb:hover,
+.messages::-webkit-scrollbar-thumb:hover,
+.feed::-webkit-scrollbar-thumb:hover {
+  background: color-mix(in srgb, var(--muted) 55%, transparent);
+}
+
+* {
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--muted) 35%, transparent) transparent;
+}
+
+.mobile-header {
+  display: none;
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 50;
+  align-items: center;
+  gap: 12px;
+  padding: calc(10px + var(--safe-top)) calc(14px + var(--safe-right)) 10px calc(14px + var(--safe-left));
+  background: var(--glass);
+  backdrop-filter: var(--blur);
+  -webkit-backdrop-filter: var(--blur);
+  border-bottom: 1px solid var(--glass-border);
+}
+
+.mobile-header-title {
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.nav-backdrop {
+  display: none;
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.45);
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+  z-index: 90;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.28s ease;
+}
+
+.app.nav-open .nav-backdrop {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+/* ===================== FLUID TYPOGRAPHY ===================== */
+.page-head h2 {
+  font-size: clamp(22px, 4vw, 28px);
+}
+
+.page-head p {
+  font-size: clamp(13px, 2.5vw, 15px);
+}
+
+/* ===================== TABLET (≤1024px) ===================== */
+@media (max-width: 1024px) {
+  :root {
+    --chat-h: clamp(260px, calc(100dvh - 20rem), 480px);
+  }
+
+  .office-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .kanban {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .analytics-split {
+    grid-template-columns: 1fr;
+  }
+
+  .community-layout {
+    grid-template-columns: 1fr;
+  }
+
+  .community-sidebar {
+    border-right: none;
+    border-bottom: 0.5px solid var(--glass-border);
+    max-height: 200px;
+  }
+
+  .bill-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .field .row2 {
+    grid-template-columns: 1fr;
+  }
+
+  .call-lobby {
+    grid-template-columns: 1fr;
+  }
+
+  .meet-grid.g-5,
+  .meet-grid.g-6 {
+    grid-template-columns: repeat(2, 1fr);
+  }
+
+  .meet-deliverables {
+    width: min(230px, 40vw);
+  }
+
+  .meet-caption {
+    max-width: 85%;
+    font-size: 13px;
+  }
+}
+
+/* ===================== MOBILE (≤768px) ===================== */
+@media (max-width: 768px) {
+  :root {
+    --shell-header: 52px;
+    --chat-h: clamp(220px, 45dvh, 400px);
+    --feed-h: clamp(200px, 35dvh, 360px);
+  }
+
+  .mobile-header {
+    display: flex;
+  }
+
+  .nav-backdrop {
+    display: block;
+  }
+
+  .app,
+  .app.collapsed {
+    display: flex;
+    flex-direction: column;
+    grid-template-columns: unset;
+    height: var(--app-h);
+    min-height: var(--app-h);
+    overflow: hidden;
+  }
+
+  .sidebar {
+    position: fixed;
+    top: 0;
+    left: 0;
+    bottom: 0;
+    width: min(280px, calc(100vw - 48px));
+    height: var(--app-h) !important;
+    margin: 0;
+    border-radius: 0 var(--radius-xl) var(--radius-xl) 0;
+    z-index: 100;
+    transform: translateX(calc(-100% - 8px));
+    transition: transform 0.32s var(--ease-spring);
+    border-right: 1px solid var(--glass-border);
+    padding-top: calc(20px + var(--safe-top));
+    padding-bottom: calc(20px + var(--safe-bottom));
+    padding-left: calc(14px + var(--safe-left));
+    flex-direction: column !important;
+    flex-wrap: nowrap !important;
+    align-items: stretch !important;
+  }
+
+  .app.nav-open .sidebar {
+    transform: translateX(0);
+    box-shadow: 0 0 60px rgba(0, 0, 0, 0.35);
+  }
+
+  .app.collapsed .brand .brand-text,
+  .app.collapsed .nav a .label,
+  .app.collapsed .theme-toggle .label,
+  .app.collapsed .statusbox .row .txt,
+  .sidebar .brand .brand-text,
+  .sidebar .nav a .label,
+  .sidebar .theme-toggle .label,
+  .sidebar .statusbox .row .txt {
+    display: flex !important;
+  }
+
+  .app.collapsed .side-top,
+  .sidebar .side-top {
+    flex-direction: row !important;
+    justify-content: space-between !important;
+  }
+
+  .app.collapsed .nav a,
+  .sidebar .nav a {
+    justify-content: flex-start !important;
+    padding: 10px 12px !important;
+  }
+
+  .app.collapsed .theme-toggle,
+  .sidebar .theme-toggle {
+    justify-content: flex-start !important;
+  }
+
+  .sidebar .spacer {
+    display: flex !important;
+  }
+
+  .sidebar .nav {
+    flex-direction: column !important;
+  }
+
+  .sidebar .side-top .icon-btn[aria-label="Toggle sidebar"] {
+    display: none;
+  }
+
+  .main {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    overflow-x: hidden;
+    -webkit-overflow-scrolling: touch;
+    padding: calc(52px + var(--safe-top) + var(--main-pad-y)) var(--main-pad-x) calc(24px + var(--safe-bottom));
+    max-width: none;
+  }
+
+  .bare-layout,
+  .auth-page,
+  .onboard {
+    min-height: var(--app-h);
+    padding-left: calc(16px + var(--safe-left));
+    padding-right: calc(16px + var(--safe-right));
+    padding-bottom: calc(16px + var(--safe-bottom));
+  }
+
+  .auth-card,
+  .onboard-card {
+    padding: clamp(24px, 5vw, 36px) clamp(20px, 4vw, 32px);
+    border-radius: clamp(18px, 4vw, 24px);
+  }
+
+  .team-grid {
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 150px), 1fr));
+    gap: 10px;
+  }
+
+  .emp .ava {
+    width: 60px;
+    height: 60px;
+  }
+
+  .emp-actions {
+    flex-direction: column;
+  }
+
+  .chat-head {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+
+  .chat-head .call-btn {
+    width: 100%;
+    justify-content: center;
+  }
+
+  .direct-chat {
+    height: calc(100dvh - 12rem);
+    min-height: min(360px, 70dvh);
+  }
+
+  .chat {
+    height: var(--chat-h);
+  }
+
+  .feed {
+    max-height: var(--feed-h);
+  }
+
+  .composer {
+    flex-wrap: wrap;
+  }
+
+  .composer .btn {
+    flex: 1;
+    min-width: 88px;
+  }
+
+  .kanban {
+    grid-template-columns: 1fr;
+  }
+
+  .bill-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .usage-row {
+    grid-template-columns: 1fr 1fr;
+    gap: 4px 8px;
+    font-size: 12px;
+  }
+
+  .lobby {
+    grid-template-columns: 1fr;
+    gap: 20px;
+    min-height: auto;
+    padding: 0;
+  }
+
+  .lobby-preview {
+    aspect-ratio: 16 / 9;
+    max-height: 40dvh;
+  }
+
+  .meet {
+    height: calc(100dvh - var(--shell-header) - 2rem);
+    min-height: 0;
+  }
+
+  .meet-stage {
+    min-height: min(50dvh, 400px);
+    border-radius: 14px;
+    padding: 14px;
+  }
+
+  .meet-grid.g-1,
+  .meet-grid.g-2,
+  .meet-grid.g-3,
+  .meet-grid.g-4,
+  .meet-grid.g-5,
+  .meet-grid.g-6 {
+    grid-template-columns: 1fr;
+  }
+
+  .m-tile {
+    min-height: 120px;
+    aspect-ratio: 16 / 10;
+  }
+
+  .meet-bar {
+    flex-wrap: wrap;
+    justify-content: center;
+  }
+
+  .bar-left,
+  .bar-right {
+    flex: none;
+    width: 100%;
+    justify-content: center;
+    font-size: 12px;
+  }
+
+  .meet-panel {
+    position: fixed;
+    inset: auto 0 0 0;
+    width: 100%;
+    height: min(70dvh, 520px);
+    border-radius: 18px 18px 0 0;
+    border-left: none;
+    border-top: 1px solid var(--line);
+  }
+
+  .meet-deliverables {
+    position: static;
+    width: 100%;
+    max-height: 180px;
+    margin-bottom: 10px;
+  }
+
+  .meet-caption {
+    position: static;
+    transform: none;
+    max-width: 100%;
+    margin-top: 10px;
+  }
+
+  .meet-note {
+    position: static;
+    transform: none;
+    max-width: 100%;
+    margin-bottom: 10px;
+  }
+
+  .picker-grid {
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 96px), 1fr));
+  }
+
+  .join-btn {
+    width: 100%;
+    padding: 14px 20px;
+  }
+
+  .ob-actions {
+    flex-direction: column;
+  }
+
+  .ob-actions .btn {
+    width: 100%;
+  }
+
+  .emp-table {
+    display: block;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .drafts {
+    grid-template-columns: 1fr;
+  }
+
+  .ambient-orb-1 { width: min(520px, 90vw); height: min(520px, 90vw); }
+  .ambient-orb-2 { width: min(420px, 75vw); height: min(420px, 75vw); }
+  .ambient-orb-3 { width: min(280px, 55vw); height: min(280px, 55vw); }
+}
+
+/* ===================== SMALL PHONES (≤480px) ===================== */
+@media (max-width: 480px) {
+  .team-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .stat-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .msg .bubble {
+    max-width: 92%;
+    font-size: 13px;
+  }
+
+  .panel {
+    padding: clamp(14px, 3vw, 20px);
+    border-radius: clamp(14px, 3vw, var(--radius-lg));
+  }
+
+  .round {
+    width: 46px;
+    height: 46px;
+  }
+}
+
+/* ===================== LANDSCAPE PHONE ===================== */
+@media (max-height: 500px) and (orientation: landscape) {
+  .auth-page,
+  .onboard {
+    align-items: flex-start;
+    padding-top: 16px;
+    overflow-y: auto;
+  }
+
+  .direct-chat,
+  .chat {
+    height: calc(100dvh - 8rem);
+    min-height: 180px;
+  }
+
+  .meet {
+    height: calc(100dvh - var(--shell-header));
+  }
+
+  .meet-stage {
+    min-height: 0;
+    flex: 1;
+  }
+
+  .m-tile {
+    min-height: 80px;
+    aspect-ratio: auto;
+  }
+}
+
+/* ===================== ULTRA-WIDE ===================== */
+@media (min-width: 1600px) {
+  .office-grid {
+    grid-template-columns: minmax(0, 1fr) minmax(300px, 420px);
+  }
+}

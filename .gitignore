@@ -1,0 +1,46 @@
+# dependencies
+/node_modules
+frontend/node_modules
+backend/.venv
+/.pnp
+.pnp.js
+
+# next.js
+/.next/
+/out/
+next-env.d.ts
+
+# production
+/build
+
+# data store (local "company memory")
+/data
+backend/data/
+
+# python
+__pycache__/
+*.py[cod]
+*.pyc
+
+# prisma
+/prisma/dev.db
+/prisma/dev.db-journal
+*.db
+*.db-journal
+
+# runtime-generated images
+/public/generated
+
+# env
+.env
+.env*.local
+backend/.env
+
+# misc
+.DS_Store
+*.pem
+npm-debug.log*
+.vercel
+*.tsbuildinfo
+
+/lib/generated/prisma
