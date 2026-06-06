@@ -48,10 +48,9 @@ FastAPI auto-docs: **http://localhost:8000/docs**
 
 ## Legacy Next.js app
 
-The original monolith remains in `/app` for reference. Use **frontend + backend** going forward.
+Removed. Use **frontend + backend** only.
 
-## Local production tips
+## Local tips
 
-- Do not run `npm run build` in the old Next app while `npm run dev` is running (corrupts `.next`)
 - Add API keys in **Settings** after onboarding (saved to DB)
 - Share **Org ID** so teammates can join the same org

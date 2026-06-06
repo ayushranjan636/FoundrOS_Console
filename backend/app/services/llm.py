@@ -1,9 +1,7 @@
-"""Enhanced LLM routing with Ollama offline/local fallback."""
+"""Cloud LLM routing — OpenAI, Anthropic, Gemini, Grok."""
 
-import httpx
 from openai import OpenAI
 
-from app.config import settings
 from app.services.org_config import OrgConfig
 
 
@@ -15,28 +13,29 @@ def complete(
     temperature: float = 0.7,
     model: str | None = None,
 ) -> tuple[str, str]:
-    order = [provider, "ollama", "openai", "anthropic", "gemini"]
+    order = [provider, "openai", "anthropic", "gemini", "grok"]
     seen = set()
+    last_err = ""
     for p in order:
         if p in seen:
             continue
         seen.add(p)
         try:
             m = model if p == provider and model else cfg.model_for(p)
-            if p == "ollama":
-                m = settings.ollama_model
             text = _call(cfg, p, system, user, temperature, m)
             if text:
                 return text, p
-        except Exception:
+        except Exception as e:
+            last_err = str(e)[:200] or type(e).__name__
             continue
-    raise RuntimeError("No AI provider available. Add API keys in Settings or run Ollama locally.")
+    hint = f" Last error: {last_err}" if last_err else ""
+    raise RuntimeError(
+        "No AI provider available. Add API keys in Settings → AI providers."
+        + hint
+    )
 
 
 def _call(cfg: OrgConfig, provider: str, system: str, user: str, temperature: float, model: str) -> str:
-    if provider == "ollama":
-        return _ollama(system, user, model, temperature)
-
     if provider == "openai":
         key = cfg.openai_key()
         if not key:
@@ -77,31 +76,16 @@ def _call(cfg: OrgConfig, provider: str, system: str, user: str, temperature: fl
         res = gmodel.generate_content(user)
         return res.text or ""
 
+    if provider == "grok":
+        key = cfg.grok_key()
+        if not key:
+            raise ValueError("no key")
+        client = OpenAI(api_key=key, base_url="https://api.x.ai/v1")
+        res = client.chat.completions.create(
+            model=model,
+            messages=[{"role": "system", "content": system}, {"role": "user", "content": user}],
+            temperature=temperature,
+        )
+        return res.choices[0].message.content or ""
+
     raise ValueError(f"unknown provider {provider}")
-
-
-def _ollama(system: str, user: str, model: str, temperature: float) -> str:
-    url = f"{settings.ollama_base_url.rstrip('/')}/api/chat"
-    payload = {
-        "model": model,
-        "messages": [
-            {"role": "system", "content": system},
-            {"role": "user", "content": user},
-        ],
-        "stream": False,
-        "options": {"temperature": temperature},
-    }
-    with httpx.Client(timeout=120.0) as client:
-        res = client.post(url, json=payload)
-        res.raise_for_status()
-        data = res.json()
-        return data.get("message", {}).get("content", "") or ""
-
-
-def ollama_available() -> bool:
-    try:
-        with httpx.Client(timeout=2.0) as client:
-            r = client.get(f"{settings.ollama_base_url.rstrip('/')}/api/tags")
-            return r.status_code == 200
-    except Exception:
-        return False

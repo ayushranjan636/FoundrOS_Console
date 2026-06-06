@@ -1,6 +1,6 @@
 import json
+import re
 import secrets
-import string
 
 from sqlalchemy.orm import Session
 
@@ -8,11 +8,21 @@ from app.config import settings
 from app.models import OrgAIEmployee, OrgProvider, Organization, parse_json_list
 
 
-def generate_org_code() -> str:
-    alphabet = string.ascii_uppercase + string.digits
-    alphabet = alphabet.replace("O", "").replace("0", "").replace("I", "").replace("1", "")
-    part = "".join(secrets.choice(alphabet) for _ in range(6))
-    return f"SLATE-{part}"
+def _company_slug(name: str) -> str:
+    slug = re.sub(r"[^A-Z0-9]", "", (name or "ORG").upper())[:20]
+    return slug or "ORG"
+
+
+def generate_org_code(company_name: str = "FoundrOS", db: Session | None = None) -> str:
+    slug = _company_slug(company_name)
+    for _ in range(30):
+        digits = f"{secrets.randbelow(10000):04d}"
+        code = f"FOS-{slug}-{digits}"
+        if db is None:
+            return code
+        if not db.query(Organization).filter(Organization.org_code == code).first():
+            return code
+    return f"FOS-{slug}-{secrets.token_hex(2).upper()}"
 
 
 def can_manage_org(role: str) -> bool:
@@ -62,6 +72,10 @@ class OrgConfig:
             return settings.gemini_api_key
         if provider == "sarvam" and settings.sarvam_api_key:
             return settings.sarvam_api_key
+        if provider == "deepgram" and settings.deepgram_api_key:
+            return settings.deepgram_api_key
+        if provider == "grok" and settings.xai_api_key:
+            return settings.xai_api_key
         return ""
 
     def openai_key(self) -> str:
@@ -73,18 +87,43 @@ class OrgConfig:
     def gemini_key(self) -> str:
         return self._key("llm", "gemini")
 
+    def grok_key(self) -> str:
+        return self._key("llm", "grok")
+
     def sarvam_key(self) -> str:
         return self._key("tts", "sarvam") or self._key("stt", "sarvam")
+
+    def deepgram_key(self) -> str:
+        return self._key("tts", "deepgram") or self._key("stt", "deepgram")
+
+    def tts_provider(self) -> str:
+        for p in self._providers:
+            if p.type == "tts" and p.api_key:
+                return p.provider
+        if settings.deepgram_api_key:
+            return "deepgram"
+        if settings.sarvam_api_key:
+            return "sarvam"
+        return ""
+
+    def tts_model(self) -> str:
+        for p in self._providers:
+            if p.type == "tts" and p.provider == "deepgram" and p.model:
+                return p.model.strip()
+        for p in self._providers:
+            if p.type == "tts" and p.provider == "sarvam" and p.model:
+                return p.model.strip()
+        return "bulbul:v2"
 
     def model_for(self, provider: str) -> str:
         for p in self._providers:
             if p.type == "llm" and p.provider == provider and p.model:
                 return p.model
         defaults = {
-            "openai": "gpt-4o-mini",
-            "anthropic": "claude-3-5-sonnet-latest",
+            "openai": "gpt-4o",
+            "anthropic": "claude-sonnet-4-20250514",
             "gemini": "gemini-1.5-flash",
-            "ollama": settings.ollama_model,
+            "grok": "grok-2-latest",
         }
         return defaults.get(provider, "gpt-4o-mini")
 
@@ -95,12 +134,14 @@ class OrgConfig:
 
     def list_plugins(self) -> list[dict]:
         plugins = [
-            {"type": "llm", "provider": "openai", "label": "OpenAI", "models": ["gpt-4o-mini", "gpt-4o", "gpt-4.1-mini"]},
-            {"type": "llm", "provider": "anthropic", "label": "Anthropic", "models": ["claude-3-5-sonnet-latest", "claude-3-5-haiku-latest"]},
+            {"type": "llm", "provider": "openai", "label": "OpenAI", "models": ["gpt-4o", "gpt-4o-mini", "gpt-4.1-mini"]},
+            {"type": "llm", "provider": "anthropic", "label": "Anthropic", "models": ["claude-sonnet-4-20250514", "claude-3-5-haiku-latest", "claude-3-5-sonnet-latest"]},
             {"type": "llm", "provider": "gemini", "label": "Google Gemini", "models": ["gemini-1.5-flash", "gemini-1.5-pro"]},
-            {"type": "llm", "provider": "ollama", "label": "Ollama (Local / Offline)", "models": ["llama3.2", "mistral", "phi3"]},
-            {"type": "tts", "provider": "sarvam", "label": "Sarvam AI (Voice)", "models": ["bulbul:v3"]},
-            {"type": "stt", "provider": "sarvam", "label": "Sarvam AI (Speech)", "models": ["saarika:v2"]},
+            {"type": "llm", "provider": "grok", "label": "Grok (xAI)", "models": ["grok-2-latest", "grok-2-vision-latest"]},
+            {"type": "tts", "provider": "sarvam", "label": "Sarvam AI (Voice — Hindi/Hinglish)", "models": ["bulbul:v2", "bulbul:v3"]},
+            {"type": "stt", "provider": "sarvam", "label": "Sarvam AI (Speech)", "models": ["saarika:v2.5"]},
+            {"type": "tts", "provider": "deepgram", "label": "Deepgram (Voice — English)", "models": ["aura-asteria-en", "aura-orion-en", "aura-luna-en"]},
+            {"type": "stt", "provider": "deepgram", "label": "Deepgram (Speech)", "models": ["nova-2"]},
             {"type": "integration", "provider": "google_sheets", "label": "Google Sheets", "models": []},
             {"type": "integration", "provider": "google_docs", "label": "Google Docs", "models": []},
             {"type": "integration", "provider": "gmail", "label": "Gmail", "models": []},
@@ -119,12 +160,10 @@ class OrgConfig:
         return plugins
 
     def ai_ready(self) -> bool:
-        from app.services.llm import ollama_available
-
-        return bool(self.openai_key() or self.anthropic_key() or self.gemini_key() or ollama_available())
+        return bool(self.openai_key() or self.anthropic_key() or self.gemini_key() or self.grok_key())
 
     def voice_ready(self) -> bool:
-        return bool(self.sarvam_key())
+        return bool(self.sarvam_key() or self.deepgram_key())
 
     def enable_visuals(self) -> bool:
         return self.org.enable_visuals

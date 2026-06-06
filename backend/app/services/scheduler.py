@@ -117,6 +117,12 @@ def start_scheduler():
     scheduler.add_job(tick_standup_reminders, "cron", minute="*", id="standup_reminder")
     scheduler.add_job(tick_autopilot_standup, "interval", minutes=1, id="autopilot_standup")
     scheduler.add_job(tick_proactive_ideas, "cron", hour=9, minute=0, id="proactive_ideas")
+    from app.services.work_queue import tick_agent_jobs
+
+    scheduler.add_job(tick_agent_jobs, "interval", seconds=15, id="agent_jobs")
+    from app.services.morning_briefing import tick_morning_briefings
+
+    scheduler.add_job(tick_morning_briefings, "cron", minute="0", id="morning_briefing")
     scheduler.start()
     log.info("Scheduler started")
 

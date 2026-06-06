@@ -1,15 +1,17 @@
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.config import settings
 from app.database import SessionLocal, init_db
 from app.migrate import run_migrations
-from app.routers import auth, automation, community, founders, hooks, integrations, orgs, workspace
+from app.routers import auth, automation, community, founders, hooks, integrations, orgs, realtime, workspace
 from app.routers.integrations import google_public, oauth_public
+from app.plugins import apply_plugins
 from app.services.scheduler import start_scheduler, stop_scheduler
 from app.seed import seed_templates
 
@@ -32,6 +34,17 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="FoundrOS API", version="2.0.0", lifespan=lifespan)
 
+
+@app.exception_handler(RuntimeError)
+async def runtime_error_handler(_request: Request, exc: RuntimeError):
+    return JSONResponse(status_code=503, content={"detail": str(exc)})
+
+
+@app.exception_handler(Exception)
+async def unhandled_exception(_request: Request, exc: Exception):
+    return JSONResponse(status_code=500, content={"detail": str(exc)[:500] or "Internal server error"})
+
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_list,
@@ -50,6 +63,9 @@ app.include_router(integrations.router, prefix="/api/v1")
 app.include_router(oauth_public, prefix="/api/v1")
 app.include_router(google_public, prefix="/api/v1")
 app.include_router(hooks.router, prefix="/api/v1")
+app.include_router(realtime.router, prefix="/api/v1")
+
+apply_plugins(app)
 
 gen_path = Path(settings.generated_dir)
 if gen_path.exists():

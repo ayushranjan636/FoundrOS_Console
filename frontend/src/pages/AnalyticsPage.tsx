@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { Icon } from "../components/Icons";
 import { api } from "../api/client";
+import { formatDateTimeIST } from "../lib/formatTime";
 
 const STATUS_COLORS: Record<string, string> = {
   todo: "var(--muted)",
@@ -102,6 +103,23 @@ export default function AnalyticsPage() {
         </div>
       </div>
 
+      {(data.usageByProvider && Object.keys(data.usageByProvider).length > 0) && (
+        <div className="panel panel-shine panel-spaced">
+          <h3>Usage & cost by provider</h3>
+          <p className="text-caption" style={{ marginBottom: 12 }}>
+            LLM, voice, and API spend breakdown — configure budget in Billing.
+          </p>
+          <div className="usage-provider-grid">
+            {Object.entries(data.usageByProvider).map(([provider, inr]) => (
+              <div key={provider} className="usage-provider-row">
+                <span className="usage-provider-name">{provider}</span>
+                <span className="usage-provider-amt">₹{Number(inr).toFixed(2)}</span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
       {(data.insights || []).length > 0 && (
         <div className="panel panel-shine panel-spaced">
           <h3>AI team ideas</h3>
@@ -110,7 +128,7 @@ export default function AnalyticsPage() {
               <div key={i.id} className="insight-card">
                 <strong>{i.title}</strong>
                 <p>{i.body}</p>
-                <span className="text-caption">{new Date(i.ts).toLocaleString()}</span>
+                <span className="text-caption">{formatDateTimeIST(i.ts)}</span>
               </div>
             ))}
           </div>
@@ -146,7 +164,7 @@ export default function AnalyticsPage() {
                 <span className="timeline-kind">{a.kind}</span>
                 <strong>{a.actor}</strong>
                 <p>{a.content}</p>
-                <span className="text-caption">{new Date(a.ts).toLocaleString()}</span>
+                <span className="text-caption">{formatDateTimeIST(a.ts)}</span>
               </div>
             ))}
           </div>

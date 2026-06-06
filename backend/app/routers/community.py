@@ -1,4 +1,5 @@
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
+import re
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
@@ -28,11 +29,21 @@ def community_participants(ctx=Depends(get_org_context), db: Session = Depends(g
 def community_messages(after: str | None = None, ctx=Depends(get_org_context), db: Session = Depends(get_db)):
     _, org, _ = ctx
     require_onboarding_done(org)
-    return {"messages": get_history(db, org.id, after_id=after)}
+    from app.services.work_queue import active_assignee_ids
+
+    return {
+        "messages": get_history(db, org.id, after_id=after),
+        "workingAgents": active_assignee_ids(db, org.id),
+    }
 
 
 @router.post("/messages")
-async def community_post(request: Request, ctx=Depends(get_org_context), db: Session = Depends(get_db)):
+async def community_post(
+    request: Request,
+    background_tasks: BackgroundTasks,
+    ctx=Depends(get_org_context),
+    db: Session = Depends(get_db),
+):
     user, org, _ = ctx
     require_onboarding_done(org)
     cfg = OrgConfig(db, org)
@@ -91,15 +102,46 @@ async def community_post(request: Request, ctx=Depends(get_org_context), db: Ses
     )
     dispatch_webhook(db, org.id, "community", {"author": user.name, "message": text, "attachments": len(att_meta)})
 
+    from app.config import settings as app_settings
+    if app_settings.external_meeting_enabled:
+        from app.plugins import run_maya_chat_hooks
+        from app.plugins.external_meeting.meeting_links import is_join_command
+        from app.services.org_config import get_employee
+
+        if is_join_command(full_text) or re.search(r"\bmaya\b", full_text, re.I):
+            hooked = run_maya_chat_hooks(db, org, user, cfg, full_text)
+            if hooked:
+                maya = get_employee(db, org.id, "maya")
+                ai_msg = save_message(
+                    db,
+                    org.id,
+                    "ai",
+                    "maya",
+                    maya.name if maya else "Maya",
+                    hooked,
+                    author_avatar=maya.avatar if maya else None,
+                )
+                return {
+                    "message": message_dict(user_msg),
+                    "replies": [message_dict(ai_msg)],
+                    "tasksCreated": [],
+                    "responders": ["maya"],
+                    "workingAgents": [],
+                    "attachments": att_meta,
+                }
+
     try:
-        result = run_community_post(db, org, cfg, user.name, full_text)
+        result = run_community_post(db, org, cfg, user.name, full_text, background_tasks=background_tasks)
     except ValueError as e:
         raise HTTPException(400, str(e))
+    except RuntimeError as e:
+        raise HTTPException(503, str(e))
 
     return {
         "message": message_dict(user_msg),
         "replies": result["replies"],
         "tasksCreated": result.get("tasksCreated", []),
         "responders": result.get("responders", []),
+        "workingAgents": result.get("workingAgents", []),
         "attachments": att_meta,
     }

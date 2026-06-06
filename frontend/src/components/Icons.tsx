@@ -37,6 +37,10 @@ export function Icon({
       return <svg {...p}><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2Z" /><circle cx="12" cy="13" r="4" /></svg>;
     case "camera-off":
       return <svg {...p}><path d="M2 2l20 20M7 7H3a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h14M16 8l2-3h2a2 2 0 0 1 2 2v5" /></svg>;
+    case "screen":
+      return <svg {...p}><rect x="2" y="3" width="20" height="14" rx="2" /><path d="M8 21h8M12 17v4" /></svg>;
+    case "screen-off":
+      return <svg {...p}><path d="M2 2l20 20" /><rect x="2" y="3" width="20" height="14" rx="2" /><path d="M8 21h8M12 17v4" /></svg>;
     case "chat":
       return <svg {...p}><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" /></svg>;
     case "community":
@@ -82,11 +86,13 @@ export function Icon({
 
 export const NAV_ICONS: Record<string, string> = {
   "/": "office",
+  "/activity": "analytics",
   "/community": "community",
   "/meeting": "meeting",
   "/founders": "founders",
   "/tasks": "tasks",
   "/analytics": "analytics",
+  "/notifications": "drafts",
   "/inbox": "drafts",
   "/drafts": "drafts",
   "/billing": "billing",

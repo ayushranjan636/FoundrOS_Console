@@ -1,2 +1,0 @@
-/** Shared language rule — all employees speak and write fully in Hindi. */
-export const HINDI_RULE = `LANGUAGE (mandatory): Always speak and write in fully Hindi (हिंदी), using Devanagari script. Do NOT use Hinglish or English sentences. English is allowed ONLY for proper brand/platform names (FoundrOS, Instagram, LinkedIn). Keep it natural, warm, and professional — like a real Indian office conversation in Hindi.`;

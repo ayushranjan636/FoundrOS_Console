@@ -17,6 +17,14 @@ from app.models import (
 )
 from app.security import create_token
 from app.services.company_research import research_and_train
+from app.services.team import (
+    accept_invite,
+    create_invite,
+    list_team,
+    remove_member,
+    revoke_invite,
+    update_member_role,
+)
 from app.services.org_config import OrgConfig, can_manage_org, generate_org_code, resolve_prompt
 
 router = APIRouter(prefix="/orgs", tags=["orgs"])
@@ -27,7 +35,8 @@ class CreateOrgIn(BaseModel):
 
 
 class JoinOrgIn(BaseModel):
-    orgCode: str
+    orgCode: str | None = None
+    inviteToken: str | None = None
 
 
 class TeamIn(BaseModel):
@@ -59,6 +68,9 @@ class ProfileIn(BaseModel):
     description: str | None = None
     product: str | None = None
     whatWeDo: str | None = None
+    tagline: str | None = None
+    shortPitch: str | None = None
+    oneLiner: str | None = None
     logo: str | None = None
     enableVisuals: bool | None = None
 
@@ -102,7 +114,7 @@ def sync_team(db: Session, org: Organization, template_ids: list[str]):
 def create_org(body: CreateOrgIn, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     if not body.name.strip():
         raise HTTPException(400, "Organization name is required.")
-    code = generate_org_code()
+    code = generate_org_code(body.name.strip(), db)
     org = Organization(org_code=code, name=body.name.strip(), onboarding_step=1)
     db.add(org)
     db.flush()
@@ -114,6 +126,23 @@ def create_org(body: CreateOrgIn, user: User = Depends(get_current_user), db: Se
 
 @router.post("/join")
 def join_org(body: JoinOrgIn, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    if body.inviteToken:
+        try:
+            org, role = accept_invite(db, user, body.inviteToken)
+        except PermissionError as e:
+            raise HTTPException(403, str(e)) from e
+        except LookupError as e:
+            raise HTTPException(404, str(e)) from e
+        token = create_token(user.id, org.id, role)
+        return {
+            "orgId": org.id,
+            "orgCode": org.org_code,
+            "onboardingDone": org.onboarding_done,
+            "token": token,
+        }
+
+    if not body.orgCode or not body.orgCode.strip():
+        raise HTTPException(400, "Org ID or invite link is required.")
     org = db.query(Organization).filter(Organization.org_code == body.orgCode.strip().upper()).first()
     if not org:
         raise HTTPException(404, "Organization not found.")
@@ -121,7 +150,7 @@ def join_org(body: JoinOrgIn, user: User = Depends(get_current_user), db: Sessio
     if not existing:
         db.add(OrgMember(org_id=org.id, user_id=user.id, role="member"))
         db.commit()
-    token = create_token(user.id, org.id, "member")
+    token = create_token(user.id, org.id, existing.role if existing else "member")
     return {"orgId": org.id, "orgCode": org.org_code, "onboardingDone": org.onboarding_done, "token": token}
 
 
@@ -135,7 +164,8 @@ def org_me(ctx=Depends(get_org_context), db: Session = Depends(get_db)):
             "id": org.id,
             "orgCode": org.org_code,
             "name": org.name,
-            "logo": org.logo,
+            "logo": org.logo if len(org.logo or "") <= 80_000 else None,
+            "hasLogo": bool(org.logo),
             "website": org.website,
             "description": org.description,
             "product": org.product,
@@ -177,14 +207,75 @@ def org_me(ctx=Depends(get_org_context), db: Session = Depends(get_db)):
 
 @router.get("/members")
 def org_members(ctx=Depends(get_org_context), db: Session = Depends(get_db)):
-    user, org, _ = ctx
-    rows = db.query(OrgMember).filter(OrgMember.org_id == org.id).all()
-    out = []
-    for m in rows:
-        u = db.get(User, m.user_id)
-        if u:
-            out.append({"id": u.id, "name": u.name, "email": u.email, "role": m.role, "isYou": u.id == user.id})
-    return {"members": out}
+    user, org, membership = ctx
+    data = list_team(db, org, user, membership)
+    return {"members": data["members"]}
+
+
+@router.get("/team")
+def get_team(ctx=Depends(get_org_context), db: Session = Depends(get_db)):
+    user, org, membership = ctx
+    return list_team(db, org, user, membership)
+
+
+class InviteIn(BaseModel):
+    email: str
+    role: str = "member"
+
+
+@router.post("/team/invite")
+def invite_teammate(body: InviteIn, ctx=Depends(get_org_context), db: Session = Depends(get_db)):
+    user, org, membership = ctx
+    try:
+        return create_invite(db, org, user, membership, body.email, body.role)
+    except PermissionError as e:
+        raise HTTPException(403, str(e)) from e
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+
+
+class MemberRoleIn(BaseModel):
+    role: str
+
+
+@router.patch("/team/members/{user_id}")
+def patch_member_role(user_id: str, body: MemberRoleIn, ctx=Depends(get_org_context), db: Session = Depends(get_db)):
+    user, org, membership = ctx
+    try:
+        update_member_role(db, org.id, user_id, body.role, user, membership)
+        return {"ok": True}
+    except PermissionError as e:
+        raise HTTPException(403, str(e)) from e
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+    except LookupError as e:
+        raise HTTPException(404, str(e)) from e
+
+
+@router.delete("/team/members/{user_id}")
+def delete_member(user_id: str, ctx=Depends(get_org_context), db: Session = Depends(get_db)):
+    user, org, membership = ctx
+    try:
+        remove_member(db, org.id, user_id, user, membership)
+        return {"ok": True}
+    except PermissionError as e:
+        raise HTTPException(403, str(e)) from e
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+    except LookupError as e:
+        raise HTTPException(404, str(e)) from e
+
+
+@router.delete("/team/invites/{invite_id}")
+def delete_invite(invite_id: str, ctx=Depends(get_org_context), db: Session = Depends(get_db)):
+    _, org, membership = ctx
+    try:
+        revoke_invite(db, org.id, invite_id, membership)
+        return {"ok": True}
+    except PermissionError as e:
+        raise HTTPException(403, str(e)) from e
+    except LookupError as e:
+        raise HTTPException(404, str(e)) from e
 
 
 @router.get("/catalog")
@@ -287,6 +378,12 @@ def save_profile(body: ProfileIn, ctx=Depends(get_org_context), db: Session = De
         org.product = body.product
     if body.whatWeDo is not None:
         org.what_we_do = body.whatWeDo
+    if body.tagline is not None:
+        org.tagline = body.tagline
+    if body.shortPitch is not None:
+        org.short_pitch = body.shortPitch
+    if body.oneLiner is not None:
+        org.one_liner = body.oneLiner
     if body.logo is not None:
         org.logo = body.logo
     if body.enableVisuals is not None:
@@ -295,6 +392,17 @@ def save_profile(body: ProfileIn, ctx=Depends(get_org_context), db: Session = De
     org.onboarding_step = 4
     db.commit()
     db.refresh(org)
+    cfg = OrgConfig(db, org)
+    training = research_and_train(db, org, cfg)
+    return {"ok": True, "training": training}
+
+
+@router.post("/settings/retrain")
+def retrain_agents(ctx=Depends(get_org_context), db: Session = Depends(get_db)):
+    """Re-research company profile and refresh all AI agent prompts."""
+    _, org, membership = ctx
+    if not can_manage_org(membership.role):
+        raise HTTPException(403, "Only owners/admins can retrain agents.")
     cfg = OrgConfig(db, org)
     training = research_and_train(db, org, cfg)
     return {"ok": True, "training": training}
@@ -320,13 +428,21 @@ def get_settings(ctx=Depends(get_org_context), db: Session = Depends(get_db)):
     enabled_ids = {e.template_id for e in employees if e.enabled}
     catalog = db.query(EmployeeTemplate).all()
     cfg = OrgConfig(db, org)
+    logo = org.logo or ""
+    # Never embed multi-MB base64 logos in settings JSON — browser hangs on parse.
+    small_logo = logo if len(logo) <= 80_000 else ""
     return {
         "companyName": org.name,
-        "companyLogo": org.logo or "",
+        "companyLogo": small_logo,
+        "hasLogo": bool(logo),
+        "logoTooLarge": bool(logo) and len(logo) > 80_000,
         "companyDescription": org.description or "",
         "website": org.website or "",
         "product": org.product or "",
         "whatWeDo": org.what_we_do or "",
+        "tagline": org.tagline or "",
+        "shortPitch": org.short_pitch or "",
+        "oneLiner": org.one_liner or "",
         "enableVisuals": org.enable_visuals,
         "budgetInr": org.budget_inr or 0,
         "companyTrainedAt": org.company_trained_at.isoformat() if org.company_trained_at else None,
@@ -371,12 +487,21 @@ def get_settings(ctx=Depends(get_org_context), db: Session = Depends(get_db)):
     }
 
 
+@router.get("/logo")
+def get_org_logo(ctx=Depends(get_org_context), db: Session = Depends(get_db)):
+    _, org, _ = ctx
+    return {"companyLogo": org.logo or ""}
+
+
 class SettingsIn(BaseModel):
     companyName: str | None = None
     companyDescription: str | None = None
     website: str | None = None
     product: str | None = None
     whatWeDo: str | None = None
+    tagline: str | None = None
+    shortPitch: str | None = None
+    oneLiner: str | None = None
     companyLogo: str | None = None
     enableVisuals: bool | None = None
     budgetInr: float | None = None
@@ -389,9 +514,17 @@ class SettingsIn(BaseModel):
 def _save_providers(db: Session, org_id: str, incoming: list[ProviderIn]):
     existing_rows = db.query(OrgProvider).filter(OrgProvider.org_id == org_id).all()
     existing_keys = {(p.type, p.provider): p.api_key for p in existing_rows}
+    sarvam_key = ""
+    for p in incoming:
+        if p.provider == "sarvam" and (p.apiKey or "").strip():
+            sarvam_key = p.apiKey.strip()
+    if not sarvam_key:
+        sarvam_key = existing_keys.get(("tts", "sarvam")) or existing_keys.get(("stt", "sarvam")) or ""
     db.query(OrgProvider).filter(OrgProvider.org_id == org_id).delete()
     for p in incoming:
         key = (p.apiKey or "").strip() or existing_keys.get((p.type, p.provider))
+        if p.provider == "sarvam" and sarvam_key:
+            key = sarvam_key
         if not key and not p.isDefault:
             continue
         db.add(
@@ -421,6 +554,12 @@ def save_settings(body: SettingsIn, ctx=Depends(get_org_context), db: Session = 
         org.product = body.product
     if body.whatWeDo is not None:
         org.what_we_do = body.whatWeDo
+    if body.tagline is not None:
+        org.tagline = body.tagline
+    if body.shortPitch is not None:
+        org.short_pitch = body.shortPitch
+    if body.oneLiner is not None:
+        org.one_liner = body.oneLiner
     if body.companyLogo is not None:
         org.logo = body.companyLogo or None
     if body.enableVisuals is not None:

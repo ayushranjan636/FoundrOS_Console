@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { api } from "../api/client";
 import { useToast } from "../components/Toast";
+import { formatDateIST } from "../lib/formatTime";
 
 export default function BillingPage() {
   const { toast } = useToast();
@@ -114,7 +115,7 @@ export default function BillingPage() {
               <span>{e.provider}</span>
               <span>{e.units?.toFixed(0)} {e.unitType}</span>
               <span className="usage-cost">₹{e.costInr?.toFixed(3)}</span>
-              <span className="text-caption">{new Date(e.createdAt).toLocaleDateString()}</span>
+              <span className="text-caption">{formatDateIST(e.createdAt)}</span>
             </div>
           ))}
         </div>

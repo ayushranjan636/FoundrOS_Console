@@ -274,8 +274,8 @@ def platform_oauth_callback(
             account or "Account linked",
             href="/settings",
         )
-    except Exception:
-        return RedirectResponse(_settings_redirect(f"integration={platform}&status=error&reason=token_exchange"))
+    except Exception as exc:
+        return RedirectResponse(_settings_redirect(f"integration={platform}&status=error&reason={quote(str(exc)[:160])}"))
     return RedirectResponse(
         _settings_redirect(f"integration={provider}&status=connected&account={quote(account)}&picker=1")
     )

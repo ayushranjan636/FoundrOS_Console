@@ -16,6 +16,8 @@
     </script>
   </head>
   <body>
+    <!-- Blessed speech sink — primed on first user tap, reused for all TTS -->
+    <audio id="foundros-speech" playsinline preload="auto" style="display:none" aria-hidden="true"></audio>
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

@@ -34,6 +34,7 @@ Local dev uses `http://localhost:8000` — see `backend/.env.example`.
 Copy `backend/.env.example` → `backend/.env` and fill in the providers you need. Integrations show **Ready** when credentials exist, **Setup needed** when they don't.
 
 - **Google** — one sign-in covers Gmail, Sheets, Docs, Drive, YouTube. See `GOOGLE_SETUP.md`.
+- **Zoho Mail / CRM** — create a client at [Zoho API Console](https://api-console.zoho.com/), add redirect URI below, set `ZOHO_CLIENT_ID` + `ZOHO_CLIENT_SECRET` in `backend.env`, restart backend. Scopes: `ZohoMail.messages.ALL`, `ZohoCRM.modules.ALL`.
 - **Razorpay** — API key modal (no OAuth); user pastes Key ID + secret in the connect dialog.
 
 ## Production checklist

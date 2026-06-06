@@ -22,26 +22,57 @@ def resolve_assignee_id(db: Session, org_id: str, template_id: str | None) -> st
     return emp.id if emp else None
 
 
-def create_tasks_from_actions(db: Session, org_id: str, actions: list[dict]) -> list[dict]:
+def create_tasks_from_actions(
+    db: Session,
+    org_id: str,
+    actions: list[dict],
+    *,
+    created_by: str = "Meeting",
+    genuine_only: bool = False,
+) -> list[dict]:
+    """Create tasks from meeting action items. Skips vague items when genuine_only."""
     created = []
     for action in actions:
         if action.get("type") != "task" or not action.get("title"):
             continue
+        title = str(action["title"]).strip()
+        desc = (action.get("description") or "").strip()
+        if genuine_only and len(title) < 8 and not desc:
+            continue
         emp_id = resolve_assignee_id(db, org_id, action.get("assigneeId"))
         t = Task(
             org_id=org_id,
-            title=str(action["title"])[:512],
-            description=(action.get("description") or "")[:2000] or None,
+            title=title[:512],
+            description=desc[:2000] or None,
             priority=action.get("priority", "medium"),
             assignee_type="ai",
             ai_employee_id=emp_id,
             status="todo",
+            kpi_tag="meeting",
+            created_by=created_by[:128],
         )
         db.add(t)
         db.flush()
-        created.append({"id": t.id, "title": t.title, "assigneeId": action.get("assigneeId")})
+        created.append({
+            "id": t.id,
+            "title": t.title,
+            "description": desc,
+            "assigneeId": action.get("assigneeId"),
+        })
     if created:
         db.commit()
+        from app.services.work_queue import enqueue_task_work
+
+        for item in created:
+            enqueue_task_work(
+                db,
+                org_id,
+                item["id"],
+                item.get("assigneeId"),
+                item["title"],
+                item.get("description"),
+                created_by,
+            )
         dispatch_webhook(db, org_id, "task", {"tasks": created})
     return created
 

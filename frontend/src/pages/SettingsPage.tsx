@@ -3,6 +3,8 @@ import { useSearchParams } from "react-router-dom";
 import { api } from "../api/client";
 import { useToast } from "../components/Toast";
 import IntegrationConnectModal from "../components/IntegrationConnectModal";
+import { formatDateTimeIST } from "../lib/formatTime";
+import { compressLogoFile } from "../lib/compressLogo";
 
 type Plugin = { type: string; provider: string; label: string; models: string[]; keySet?: boolean };
 type EmployeeMapping = {
@@ -28,7 +30,7 @@ type TeamMember = {
   enabled: boolean;
 };
 
-const LLM_PROVIDERS = ["openai", "anthropic", "gemini", "ollama"];
+const LLM_PROVIDERS = ["openai", "anthropic", "gemini", "grok"];
 const VOICES = ["priya", "suhani", "shubh", "ritu", "ashutosh", "kavya", "maitri"];
 const GOOGLE_PROVIDERS = new Set(["google_sheets", "google_docs", "google_drive", "gmail", "youtube"]);
 
@@ -47,11 +49,24 @@ export default function SettingsPage() {
   const { toast } = useToast();
   const [searchParams, setSearchParams] = useSearchParams();
   const tabFromUrl = searchParams.get("tab");
-  const validTabs = ["company", "team", "plugins", "agents", "automation", "integrations", "health"] as const;
+  const validTabs = ["company", "team", "ai-team", "plugins", "agents", "automation", "integrations", "health"] as const;
   type Tab = (typeof validTabs)[number];
   const [saved, setSaved] = useState(false);
   const [loading, setLoading] = useState(true);
-  const [company, setCompany] = useState({ name: "", description: "", website: "", product: "", whatWeDo: "", enableVisuals: true, budgetInr: 0, logo: "" });
+  const [company, setCompany] = useState({
+    name: "",
+    description: "",
+    website: "",
+    product: "",
+    whatWeDo: "",
+    tagline: "",
+    shortPitch: "",
+    oneLiner: "",
+    enableVisuals: true,
+    budgetInr: 0,
+    logo: "",
+  });
+  const [retrainBusy, setRetrainBusy] = useState(false);
   const [companyTrainedAt, setCompanyTrainedAt] = useState<string | null>(null);
   const [teamCatalog, setTeamCatalog] = useState<TeamMember[]>([]);
   const [plugins, setPlugins] = useState<Plugin[]>([]);
@@ -91,20 +106,60 @@ export default function SettingsPage() {
   });
   const [health, setHealth] = useState<any>(null);
   const [healthLoading, setHealthLoading] = useState(false);
+  const [humanTeam, setHumanTeam] = useState<{
+    orgCode: string;
+    orgName: string;
+    canManage: boolean;
+    yourRole: string;
+    yourPermissions: string[];
+    members: { id: string; name: string; email: string; role: string; isYou: boolean; permissions: string[] }[];
+    invites: { id: string; email: string; role: string; inviteLink: string; invitedBy: string }[];
+    roles: { id: string; label: string; permissions: string[] }[];
+  } | null>(null);
+  const [teamLoading, setTeamLoading] = useState(false);
+  const [inviteEmail, setInviteEmail] = useState("");
+  const [inviteRole, setInviteRole] = useState("member");
+  const [inviteBusy, setInviteBusy] = useState(false);
+  const [lastInviteLink, setLastInviteLink] = useState("");
 
   useEffect(() => {
+    let cancelled = false;
+    const timeout = window.setTimeout(() => {
+      if (!cancelled) {
+        setLoading(false);
+        toast("Settings load timed out — try refreshing", "err");
+      }
+    }, 25_000);
+
     api<any>("/orgs/settings")
-      .then((d) => {
+      .then(async (d) => {
+        if (cancelled) return;
+        let logo = d.companyLogo || "";
+        if (!logo && d.hasLogo) {
+          try {
+            const lg = await api<any>("/orgs/logo");
+            logo = lg.companyLogo || "";
+          } catch {
+            /* logo optional */
+          }
+        }
+        if (cancelled) return;
         setCompany({
           name: d.companyName || "",
           description: d.companyDescription || "",
           website: d.website || "",
           product: d.product || "",
           whatWeDo: d.whatWeDo || "",
+          tagline: d.tagline || "",
+          shortPitch: d.shortPitch || "",
+          oneLiner: d.oneLiner || "",
           enableVisuals: d.enableVisuals ?? true,
           budgetInr: d.budgetInr || 0,
-          logo: d.companyLogo || "",
+          logo,
         });
+        if (d.logoTooLarge && !logo) {
+          toast("Logo loaded separately — re-save to compress it for faster loads", "err");
+        }
         setCompanyTrainedAt(d.companyTrainedAt || null);
         setTeamCatalog(d.teamCatalog || []);
         setPlugins(d.availablePlugins || []);
@@ -120,7 +175,11 @@ export default function SettingsPage() {
         setMappings(d.employeeMappings || []);
       })
       .catch((e) => toast(e.message, "err"))
-      .finally(() => setLoading(false));
+      .finally(() => {
+        cancelled = true;
+        window.clearTimeout(timeout);
+        setLoading(false);
+      });
     api<any>("/workspace/automation/settings")
       .then((d) => {
         setAutomation({
@@ -132,7 +191,12 @@ export default function SettingsPage() {
       })
       .catch(() => {});
     loadIntegrations();
-  }, [toast]);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timeout);
+    };
+  }, []);
 
   function loadIntegrations() {
     api<any>("/workspace/integrations")
@@ -159,6 +223,93 @@ export default function SettingsPage() {
         }
       })
       .catch(() => {});
+  }
+
+  async function loadHumanTeam() {
+    setTeamLoading(true);
+    try {
+      const d = await api<any>("/orgs/team");
+      setHumanTeam(d);
+    } catch (e: any) {
+      toast(e.message, "err");
+    } finally {
+      setTeamLoading(false);
+    }
+  }
+
+  useEffect(() => {
+    if (tab === "team") loadHumanTeam();
+  }, [tab]);
+
+  async function sendInvite(e: React.FormEvent) {
+    e.preventDefault();
+    if (!inviteEmail.trim()) return;
+    setInviteBusy(true);
+    try {
+      const d = await api<any>("/orgs/team/invite", {
+        method: "POST",
+        body: JSON.stringify({ email: inviteEmail.trim(), role: inviteRole }),
+      });
+      setLastInviteLink(d.inviteLink || "");
+      toast(d.emailSent ? `Invite emailed to ${d.email}` : `Invite created — copy the link for ${d.email}`);
+      setInviteEmail("");
+      loadHumanTeam();
+    } catch (err: any) {
+      toast(err.message, "err");
+    } finally {
+      setInviteBusy(false);
+    }
+  }
+
+  async function changeMemberRole(userId: string, role: string) {
+    try {
+      await api(`/orgs/team/members/${userId}`, { method: "PATCH", body: JSON.stringify({ role }) });
+      toast("Role updated");
+      loadHumanTeam();
+    } catch (err: any) {
+      toast(err.message, "err");
+    }
+  }
+
+  async function removeTeamMember(userId: string, name: string) {
+    if (!confirm(`Remove ${name} from the team?`)) return;
+    try {
+      await api(`/orgs/team/members/${userId}`, { method: "DELETE" });
+      toast(`${name} removed`);
+      loadHumanTeam();
+    } catch (err: any) {
+      toast(err.message, "err");
+    }
+  }
+
+  async function revokeInvite(inviteId: string) {
+    try {
+      await api(`/orgs/team/invites/${inviteId}`, { method: "DELETE" });
+      toast("Invite revoked");
+      loadHumanTeam();
+    } catch (err: any) {
+      toast(err.message, "err");
+    }
+  }
+
+  function copyText(text: string, label: string) {
+    navigator.clipboard.writeText(text).then(() => toast(`${label} copied`)).catch(() => toast("Could not copy", "err"));
+  }
+
+  function roleLabel(role: string) {
+    if (role === "owner") return "Owner";
+    if (role === "admin") return "Admin";
+    return "Member";
+  }
+
+  function permSummary(perms: string[]) {
+    const labels: Record<string, string> = {
+      workspace: "Use workspace",
+      settings: "Edit settings",
+      team: "Manage team",
+      invite: "Send invites",
+    };
+    return perms.map((p) => labels[p] || p).join(" · ");
   }
 
   async function loadHealth() {
@@ -230,15 +381,20 @@ export default function SettingsPage() {
 
   async function save(e: React.FormEvent) {
     e.preventDefault();
+    const sarvamKey = keys["tts:sarvam"] || keys["stt:sarvam"];
+    const deepgramKey = keys["tts:deepgram"] || keys["stt:deepgram"];
     const providers = plugins
       .filter((p) => p.type !== "integration")
       .map((p) => {
       const k = pluginKey(p);
+      let apiKey = keys[k] || undefined;
+      if (p.provider === "sarvam") apiKey = apiKey || sarvamKey || undefined;
+      if (p.provider === "deepgram") apiKey = apiKey || deepgramKey || undefined;
       return {
         type: p.type,
         provider: p.provider,
         model: models[k] || p.models[0],
-        apiKey: keys[k] || undefined,
+        apiKey,
         isDefault: p.provider === "openai" && p.type === "llm",
       };
     }).filter((p) => p.apiKey || keySet[`${p.type}:${p.provider}`]);
@@ -253,6 +409,9 @@ export default function SettingsPage() {
         website: company.website,
         product: company.product,
         whatWeDo: company.whatWeDo,
+        tagline: company.tagline,
+        shortPitch: company.shortPitch,
+        oneLiner: company.oneLiner,
         companyLogo: company.logo || null,
         enableVisuals: company.enableVisuals,
         budgetInr: company.budgetInr,
@@ -268,7 +427,7 @@ export default function SettingsPage() {
       }),
     });
     if (res.training?.trained) {
-      toast(`Settings saved — ${res.training.agentsUpdated} agents trained on your company`);
+      toast(`Settings saved — ${res.training.agentsUpdated} agents trained on your company${res.training.websiteFetched ? " (website researched)" : ""}`);
       setCompanyTrainedAt(new Date().toISOString());
     } else {
       toast("Settings saved");
@@ -278,6 +437,23 @@ export default function SettingsPage() {
     setMappings(fresh.employeeMappings || []);
     setTeamCatalog(fresh.teamCatalog || []);
     setTimeout(() => setSaved(false), 2000);
+  }
+
+  async function retrainAgents() {
+    setRetrainBusy(true);
+    try {
+      const res = await api<any>("/orgs/settings/retrain", { method: "POST" });
+      if (res.training?.trained) {
+        toast(`Retrained ${res.training.agentsUpdated} agents on ${company.name || "your company"} profile${res.training.websiteFetched ? " + website" : ""}`);
+        setCompanyTrainedAt(new Date().toISOString());
+      } else {
+        toast(res.training?.reason || "Retrain skipped — check API plugins", "err");
+      }
+    } catch (e: any) {
+      toast(e.message, "err");
+    } finally {
+      setRetrainBusy(false);
+    }
   }
 
   async function saveAutomation() {
@@ -299,7 +475,11 @@ export default function SettingsPage() {
       return;
     }
     if (!item.oauthConfigured) {
-      toast(`${item.label} OAuth is not configured on the server yet. Add credentials to backend/.env`, "err");
+      const envHint =
+        item.provider === "zoho_mail" || item.provider === "zoho_crm"
+          ? "Add ZOHO_CLIENT_ID and ZOHO_CLIENT_SECRET to backend.env, then restart the backend."
+          : "Add OAuth client credentials for this provider to backend.env, then restart the backend.";
+      toast(`${item.label}: ${envHint}`, "err");
       return;
     }
     setGoogleBusy(true);
@@ -396,9 +576,7 @@ export default function SettingsPage() {
 
   function onLogoFile(file: File | null) {
     if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => setCompany((c) => ({ ...c, logo: String(reader.result) }));
-    reader.readAsDataURL(file);
+    compressLogoFile(file).then((dataUrl) => setCompany((c) => ({ ...c, logo: dataUrl }))).catch(() => toast("Could not process logo", "err"));
   }
 
   if (loading) return <p className="empty">Loading settings…</p>;
@@ -412,9 +590,9 @@ export default function SettingsPage() {
       </div>
 
       <div className="settings-tabs">
-        {(["company", "team", "plugins", "agents", "automation", "integrations", "health"] as const).map((t) => (
+        {(["company", "team", "ai-team", "plugins", "agents", "automation", "integrations", "health"] as const).map((t) => (
           <button key={t} type="button" className={`settings-tab ${tab === t ? "active" : ""}`} onClick={() => setTab(t)}>
-            {t === "company" ? "Company" : t === "team" ? "Team" : t === "plugins" ? "API Plugins" : t === "agents" ? "AI Mappings" : t === "automation" ? "Automation" : t === "integrations" ? "Integrations" : "Health"}
+            {t === "company" ? "Company" : t === "team" ? "Team" : t === "ai-team" ? "AI Team" : t === "plugins" ? "API Plugins" : t === "agents" ? "AI Mappings" : t === "automation" ? "Automation" : t === "integrations" ? "Integrations" : "Health"}
           </button>
         ))}
       </div>
@@ -439,24 +617,169 @@ export default function SettingsPage() {
               </div>
             </div>
             {companyTrainedAt && (
-              <p className="banner ok" style={{ marginBottom: 16 }}>
-                AI team last trained on company profile: {new Date(companyTrainedAt).toLocaleString()}
-              </p>
+              <div style={{ display: "flex", flexWrap: "wrap", gap: 12, alignItems: "center", marginBottom: 16 }}>
+                <p className="banner ok" style={{ margin: 0, flex: 1 }}>
+                  AI team last trained: {formatDateTimeIST(companyTrainedAt)}
+                </p>
+                <button type="button" className="btn btn-sm btn-secondary" disabled={retrainBusy} onClick={retrainAgents}>
+                  {retrainBusy ? "Researching…" : "Retrain AI on profile"}
+                </button>
+              </div>
+            )}
+            {!companyTrainedAt && (
+              <button type="button" className="btn btn-sm btn-secondary" style={{ marginBottom: 16 }} disabled={retrainBusy} onClick={retrainAgents}>
+                {retrainBusy ? "Researching…" : "Research & train AI team"}
+              </button>
             )}
             <div className="field"><label>Company name</label><input value={company.name} onChange={(e) => setCompany({ ...company, name: e.target.value })} /></div>
+            <div className="field"><label>Tagline</label><input value={company.tagline} onChange={(e) => setCompany({ ...company, tagline: e.target.value })} placeholder="Safer Internet. Smarter Kids." /></div>
             <div className="field"><label>Description</label><textarea value={company.description} onChange={(e) => setCompany({ ...company, description: e.target.value })} rows={3} /></div>
             <div className="field row2">
               <div className="field"><label>Website</label><input value={company.website} onChange={(e) => setCompany({ ...company, website: e.target.value })} placeholder="https://" /></div>
               <div className="field"><label>Product</label><input value={company.product} onChange={(e) => setCompany({ ...company, product: e.target.value })} /></div>
             </div>
             <div className="field"><label>What we do</label><textarea value={company.whatWeDo} onChange={(e) => setCompany({ ...company, whatWeDo: e.target.value })} rows={2} /></div>
+            <div className="field"><label>Short pitch</label><textarea value={company.shortPitch} onChange={(e) => setCompany({ ...company, shortPitch: e.target.value })} rows={2} placeholder="2–3 sentence summary for AI agents" /></div>
+            <div className="field"><label>One-liner</label><input value={company.oneLiner} onChange={(e) => setCompany({ ...company, oneLiner: e.target.value })} placeholder="Single sentence elevator pitch" /></div>
             <div className="field"><label>Monthly AI budget (INR)</label><input type="number" min={0} value={company.budgetInr} onChange={(e) => setCompany({ ...company, budgetInr: Number(e.target.value) })} /><span className="hint">Used for cost guardrails on Billing page.</span></div>
             <label className="toggle-row"><input type="checkbox" checked={company.enableVisuals} onChange={(e) => setCompany({ ...company, enableVisuals: e.target.checked })} /><span>Enable visual generation</span></label>
-            <p className="hint" style={{ marginTop: 12 }}>Saving company details automatically researches your company and trains all active AI agents.</p>
+            <p className="hint" style={{ marginTop: 12 }}>
+              Saving researches your website and trains all AI agents on your profile. All agents default to your configured company and product.
+            </p>
           </>
         )}
 
         {tab === "team" && (
+          <>
+            <h3>Human team</h3>
+            <p className="text-caption" style={{ marginBottom: 16 }}>
+              Invite teammates, set permissions, and manage access to {humanTeam?.orgName || "your workspace"}.
+            </p>
+            {teamLoading && !humanTeam ? (
+              <p className="empty">Loading team…</p>
+            ) : humanTeam ? (
+              <>
+                <div className="human-team-meta panel" style={{ marginBottom: 20, padding: 16 }}>
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 12 }}>
+                    <div>
+                      <strong>Org ID</strong>
+                      <p className="text-caption" style={{ marginTop: 4 }}>{humanTeam.orgCode}</p>
+                    </div>
+                    <button type="button" className="btn btn-sm btn-secondary" onClick={() => copyText(humanTeam.orgCode, "Org ID")}>
+                      Copy org ID
+                    </button>
+                  </div>
+                  <p className="text-caption" style={{ marginTop: 12 }}>
+                    Your role: <strong>{roleLabel(humanTeam.yourRole)}</strong>
+                    {humanTeam.yourRole !== "member" && <> · {permSummary(humanTeam.yourPermissions)}</>}
+                  </p>
+                </div>
+
+                {humanTeam.canManage && (
+                  <div className="panel" style={{ marginBottom: 24, padding: 16 }}>
+                    <h4 style={{ marginTop: 0 }}>Invite teammate</h4>
+                    <div className="field row2" style={{ alignItems: "end" }}>
+                      <div className="field" style={{ flex: 2 }}>
+                        <label>Email</label>
+                        <input
+                          type="email"
+                          value={inviteEmail}
+                          onChange={(e) => setInviteEmail(e.target.value)}
+                          placeholder="colleague@company.com"
+                        />
+                      </div>
+                      <div className="field">
+                        <label>Role</label>
+                        <select value={inviteRole} onChange={(e) => setInviteRole(e.target.value)}>
+                          {humanTeam.roles.map((r) => (
+                            <option key={r.id} value={r.id}>{r.label}</option>
+                          ))}
+                        </select>
+                      </div>
+                      <button type="button" className="btn" disabled={inviteBusy || !inviteEmail.trim()} onClick={sendInvite}>
+                        {inviteBusy ? "Sending…" : "Send invite"}
+                      </button>
+                    </div>
+                    {lastInviteLink && (
+                      <div className="field" style={{ marginTop: 12 }}>
+                        <label>Invite link (share if email not connected)</label>
+                        <div style={{ display: "flex", gap: 8 }}>
+                          <input readOnly value={lastInviteLink} onFocus={(e) => e.target.select()} />
+                          <button type="button" className="btn btn-sm btn-secondary" onClick={() => copyText(lastInviteLink, "Invite link")}>Copy</button>
+                        </div>
+                      </div>
+                    )}
+                    <p className="hint" style={{ marginTop: 8 }}>
+                      Invites email via Zoho/Gmail if connected, otherwise copy the link manually.
+                    </p>
+                  </div>
+                )}
+
+                <h4>Members ({humanTeam.members.length})</h4>
+                <div className="human-team-list">
+                  {humanTeam.members.map((m) => (
+                    <div key={m.id} className="mapping-row panel human-team-row">
+                      <div className="human-team-avatar">{m.name.charAt(0).toUpperCase()}</div>
+                      <div className="mapping-info" style={{ flex: 1 }}>
+                        <strong>{m.name}{m.isYou ? " (you)" : ""}</strong>
+                        <span className="text-caption">{m.email}</span>
+                        <span className="text-caption">{permSummary(m.permissions)}</span>
+                      </div>
+                      <div className="human-team-actions">
+                        {humanTeam.canManage && !m.isYou && m.role !== "owner" ? (
+                          <>
+                            <select
+                              value={m.role}
+                              onChange={(e) => changeMemberRole(m.id, e.target.value)}
+                              disabled={humanTeam.yourRole !== "owner" && m.role === "admin"}
+                            >
+                              <option value="member">Member</option>
+                              <option value="admin">Admin</option>
+                              {humanTeam.yourRole === "owner" && <option value="owner">Owner</option>}
+                            </select>
+                            <button type="button" className="btn btn-sm btn-ghost" onClick={() => removeTeamMember(m.id, m.name)}>Remove</button>
+                          </>
+                        ) : (
+                          <span className="key-badge set">{roleLabel(m.role)}</span>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+
+                {humanTeam.invites.length > 0 && (
+                  <>
+                    <h4 style={{ marginTop: 24 }}>Pending invites</h4>
+                    <div className="human-team-list">
+                      {humanTeam.invites.map((inv) => (
+                        <div key={inv.id} className="mapping-row panel human-team-row">
+                          <div className="mapping-info" style={{ flex: 1 }}>
+                            <strong>{inv.email}</strong>
+                            <span className="text-caption">{roleLabel(inv.role)} · invited by {inv.invitedBy}</span>
+                          </div>
+                          <div className="human-team-actions">
+                            <button type="button" className="btn btn-sm btn-secondary" onClick={() => copyText(inv.inviteLink, "Invite link")}>Copy link</button>
+                            {humanTeam.canManage && (
+                              <button type="button" className="btn btn-sm btn-ghost" onClick={() => revokeInvite(inv.id)}>Revoke</button>
+                            )}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </>
+                )}
+
+                {!humanTeam.canManage && (
+                  <p className="hint" style={{ marginTop: 16 }}>Only owners and admins can invite or remove teammates.</p>
+                )}
+              </>
+            ) : (
+              <p className="empty">Could not load team.</p>
+            )}
+          </>
+        )}
+
+        {tab === "ai-team" && (
           <>
             <h3>AI team roster</h3>
             <p className="text-caption" style={{ marginBottom: 16 }}>Add or remove characters. Manager (Maya) is required.</p>
@@ -495,8 +818,8 @@ export default function SettingsPage() {
                     </div>
                     <p className="text-caption">{p.type.toUpperCase()} · {p.provider}</p>
                     <div className="field" style={{ marginBottom: 8 }}>
-                      <label>{p.provider === "ollama" ? "Base URL (optional)" : "API key"}</label>
-                      <input type="password" placeholder={p.provider === "ollama" ? "Uses OLLAMA_BASE_URL from server .env" : keySet[k] ? "Leave blank to keep existing" : "Paste key…"} value={keys[k] || ""} onChange={(e) => setKeys({ ...keys, [k]: e.target.value })} disabled={p.provider === "ollama"} />
+                      <label>API key</label>
+                      <input type="password" placeholder={keySet[k] ? "Leave blank to keep existing" : "Paste key…"} value={keys[k] || ""} onChange={(e) => setKeys({ ...keys, [k]: e.target.value })} />
                     </div>
                     <div className="field lg-select-wrap">
                       <label>Model</label>
@@ -542,7 +865,7 @@ export default function SettingsPage() {
                       </select>
                     </div>
                     <div className="field">
-                      <label>Voice (Sarvam)</label>
+                      <label>Voice (Sarvam / Deepgram)</label>
                       <select value={m.voice} onChange={(e) => updateMapping(m.templateId, { voice: e.target.value })}>
                         {VOICES.map((v) => <option key={v} value={v}>{v}</option>)}
                       </select>
@@ -614,14 +937,21 @@ export default function SettingsPage() {
                                 </button>
                               </>
                             ) : (
-                              <button
-                                type="button"
-                                className="btn btn-sm"
-                                onClick={() => connectIntegration(g)}
-                                disabled={googleBusy || (g.connectType === "oauth" && !configured)}
-                              >
-                                {configured || g.connectType === "api_key" ? "Connect" : "Not configured"}
-                              </button>
+                              <>
+                                <button
+                                  type="button"
+                                  className={`btn btn-sm${configured || g.connectType === "api_key" ? "" : " btn-secondary"}`}
+                                  onClick={() => connectIntegration(g)}
+                                  disabled={googleBusy}
+                                >
+                                  {configured || g.connectType === "api_key" ? "Connect" : "Setup on server"}
+                                </button>
+                                {!configured && g.connectType === "oauth" && (
+                                  <p className="text-caption" style={{ marginTop: 8 }}>
+                                    Server admin: add OAuth credentials to <code>backend.env</code> (see INTEGRATIONS.md).
+                                  </p>
+                                )}
+                              </>
                             )}
                           </div>
                         </div>
@@ -646,7 +976,7 @@ export default function SettingsPage() {
               </div>
             )}
             {webhook.lastStatus && (
-              <p className="text-caption">Last outbound: {webhook.lastStatus} {webhook.lastAt ? `· ${new Date(webhook.lastAt).toLocaleString()}` : ""}</p>
+              <p className="text-caption">Last outbound: {webhook.lastStatus} {webhook.lastAt ? `· ${formatDateTimeIST(webhook.lastAt)}` : ""}</p>
             )}
             <div style={{ display: "flex", gap: 10, marginTop: 12, flexWrap: "wrap" }}>
               <button type="button" className="btn btn-secondary" onClick={saveWebhook}>Save webhook</button>
@@ -680,13 +1010,13 @@ export default function SettingsPage() {
                     </div>
                   ))}
                 </div>
-                <p className="text-caption" style={{ marginTop: 16 }}>Disk free: {health.diskFreeGb} GB · Checked {health.checkedAt ? new Date(health.checkedAt).toLocaleString() : ""}</p>
+                <p className="text-caption" style={{ marginTop: 16 }}>Disk free: {health.diskFreeGb} GB · Checked {health.checkedAt ? formatDateTimeIST(health.checkedAt) : ""}</p>
               </>
             )}
           </>
         )}
 
-        {tab !== "automation" && tab !== "integrations" && tab !== "health" && (
+        {tab !== "automation" && tab !== "integrations" && tab !== "health" && tab !== "team" && (
         <div className="save-bar" style={{ marginTop: 20 }}>
           <button className="btn" type="submit">Save settings</button>
           {saved && <span style={{ color: "var(--green)" }}>Saved</span>}

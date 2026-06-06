@@ -5,7 +5,11 @@ import DashboardHeader from "./DashboardHeader";
 import AmbientBackground from "./AmbientBackground";
 import PageTransition from "./PageTransition";
 import LoadingScreen from "./LoadingScreen";
+import { RealtimeProvider } from "../realtime/RealtimeProvider";
+import IncomingCallOverlay from "./IncomingCallOverlay";
+import CommandPalette from "./CommandPalette";
 import { Icon } from "./Icons";
+import { useAppShortcuts } from "../hooks/useAppShortcuts";
 import { useAuth } from "../auth/AuthContext";
 import { api } from "../api/client";
 
@@ -22,6 +26,9 @@ export default function AppShell({ children }: { children: ReactNode }) {
     () => (localStorage.getItem("theme") as "dark" | "light") || "dark"
   );
   const [onboardingDone, setOnboardingDone] = useState<boolean | null>(null);
+  const [companyLogo, setCompanyLogo] = useState<string | null>(null);
+  const [companyName, setCompanyName] = useState("FoundrOS");
+  const { cmdOpen, setCmdOpen } = useAppShortcuts();
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -54,8 +61,17 @@ export default function AppShell({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (!user || bare) return;
     api<any>("/orgs/me")
-      .then((d) => setOnboardingDone(d.org.onboardingDone))
+      .then((d) => {
+        setOnboardingDone(d.org.onboardingDone);
+        setCompanyName(d.org.name || "FoundrOS");
+        if (d.org.logo && (d.org.logo as string).length <= 80_000) {
+          setCompanyLogo(d.org.logo);
+        }
+      })
       .catch(() => setOnboardingDone(false));
+    api<any>("/orgs/logo")
+      .then((d) => { if (d.companyLogo) setCompanyLogo(d.companyLogo); })
+      .catch(() => {});
   }, [user, bare, location.pathname]);
 
   if (loading) return <><AmbientBackground /><LoadingScreen /></>;
@@ -76,8 +92,10 @@ export default function AppShell({ children }: { children: ReactNode }) {
   if (onboardingDone === false) return <Navigate to="/onboarding" replace />;
 
   return (
-    <>
+    <RealtimeProvider>
       <AmbientBackground />
+      <IncomingCallOverlay />
+      <CommandPalette open={cmdOpen} onClose={() => setCmdOpen(false)} />
       <div
         className="nav-backdrop"
         onClick={() => setMobileNavOpen(false)}
@@ -93,10 +111,17 @@ export default function AppShell({ children }: { children: ReactNode }) {
           >
             <Icon name="menu" size={18} />
           </button>
-          <span className="mobile-header-title">FoundrOS</span>
+          <div className="mobile-brand">
+            {companyLogo ? (
+              <img className="mobile-logo" src={companyLogo} alt="" />
+            ) : (
+              <span className="mobile-logo-fallback">{companyName[0]}</span>
+            )}
+            <span className="mobile-header-title">{companyName}</span>
+          </div>
         </header>
       )}
-      <div className={`app ${collapsed ? "collapsed" : ""} ${mobileNavOpen ? "nav-open" : ""}`}>
+      <div className={`app ${!isMobile && collapsed ? "collapsed" : ""} ${mobileNavOpen ? "nav-open" : ""} ${isMobile ? "is-mobile" : ""}`}>
         <Sidebar
           collapsed={collapsed}
           onToggleCollapse={() => setCollapsed((c) => !c)}
@@ -112,6 +137,6 @@ export default function AppShell({ children }: { children: ReactNode }) {
           </div>
         </main>
       </div>
-    </>
+    </RealtimeProvider>
   );
 }

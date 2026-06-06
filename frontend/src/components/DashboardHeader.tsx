@@ -2,6 +2,9 @@ import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { Icon } from "./Icons";
 import { api } from "../api/client";
+import { useRealtime } from "../realtime/RealtimeProvider";
+import { useToast } from "./Toast";
+import { quickActionButtons, runNotificationAction } from "../lib/notificationActions";
 
 type Notif = {
   id: string;
@@ -12,9 +15,12 @@ type Notif = {
   ts?: string;
   requiresAction?: boolean;
   actionType?: string;
+  actionPayload?: Record<string, unknown>;
 };
 
 export default function DashboardHeader() {
+  const { liveNotifications, dismissNotif } = useRealtime();
+  const { toast } = useToast();
   const [open, setOpen] = useState(false);
   const [items, setItems] = useState<Notif[]>([]);
   const [count, setCount] = useState(0);
@@ -27,6 +33,19 @@ export default function DashboardHeader() {
     const iv = setInterval(loadNotifs, 60000);
     return () => clearInterval(iv);
   }, []);
+
+  useEffect(() => {
+    if (!liveNotifications.length) return;
+    const latest = liveNotifications[0];
+    toast(latest.title, latest.kind === "call" ? "ok" : "ok");
+    setCount((c) => c + 1);
+    setItems((prev) => {
+      const exists = prev.some((n) => n.id === latest.id);
+      if (exists) return prev;
+      return [latest, ...prev].slice(0, 30);
+    });
+    dismissNotif(latest.id);
+  }, [liveNotifications, toast, dismissNotif]);
 
   useEffect(() => {
     function onDoc(e: MouseEvent) {
@@ -68,18 +87,16 @@ export default function DashboardHeader() {
     }
   }
 
-  async function act(id: string, action: string, e: React.MouseEvent) {
+  async function act(id: string, action: string, actionType: string | undefined, e: React.MouseEvent) {
     e.preventDefault();
     e.stopPropagation();
     setBusy(id);
     try {
-      await api(`/workspace/automation/notifications/${id}/action`, {
-        method: "POST",
-        body: JSON.stringify({ action }),
-      });
+      const d = await runNotificationAction(id, action, actionType) as { message?: string };
+      if (d?.message) toast(d.message);
       loadNotifs();
-    } catch {
-      /* ignore */
+    } catch (err: any) {
+      toast(err.message || "Action failed", "err");
     } finally {
       setBusy(null);
     }
@@ -112,7 +129,7 @@ export default function DashboardHeader() {
                     {markingAll ? "Clearing…" : "Mark all read"}
                   </button>
                 )}
-                <Link to="/inbox" className="text-caption" onClick={() => setOpen(false)}>Inbox</Link>
+                <Link to="/notifications" className="text-caption" onClick={() => setOpen(false)}>View all</Link>
               </div>
             </div>
             <div className="notif-list">
@@ -128,24 +145,19 @@ export default function DashboardHeader() {
                     <strong>{n.title}</strong>
                     {n.subtitle && <span className="text-caption">{n.subtitle}</span>}
                   </Link>
-                  {n.requiresAction && n.actionType === "standup_start" && (
+                  {quickActionButtons(n).length > 0 && (
                     <div className="notif-actions">
-                      <button
-                        type="button"
-                        className="btn btn-sm"
-                        disabled={busy === n.id}
-                        onClick={(e) => act(n.id, "approve", e)}
-                      >
-                        Start without me
-                      </button>
-                      <button
-                        type="button"
-                        className="btn btn-ghost btn-sm"
-                        disabled={busy === n.id}
-                        onClick={(e) => act(n.id, "dismiss", e)}
-                      >
-                        Dismiss
-                      </button>
+                      {quickActionButtons(n).map((b) => (
+                        <button
+                          key={b.action}
+                          type="button"
+                          className={b.primary ? "btn btn-sm" : "btn btn-ghost btn-sm"}
+                          disabled={busy === n.id}
+                          onClick={(e) => act(n.id, b.action, n.actionType, e)}
+                        >
+                          {b.label}
+                        </button>
+                      ))}
                     </div>
                   )}
                 </div>

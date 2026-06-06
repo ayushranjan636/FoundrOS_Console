@@ -12,7 +12,6 @@ from sqlalchemy.orm import Session
 from app.config import settings
 from app.models import OrgIntegration, OrgWebhook, Organization
 from app.services.google_oauth import google_oauth_configured, google_status
-from app.services.llm import ollama_available
 from app.services.org_config import OrgConfig
 from app.services.scheduler import scheduler
 
@@ -31,10 +30,9 @@ def run_health_checks(db: Session, org_id: str) -> dict:
     except Exception as e:
         add("Database", False, str(e))
 
-    add("AI (cloud keys)", bool(cfg and (cfg.openai_key() or cfg.anthropic_key() or cfg.gemini_key())), "OpenAI / Anthropic / Gemini")
-    add("Ollama (offline)", ollama_available(), settings.ollama_base_url)
-    add("AI ready", bool(cfg and cfg.ai_ready()), "At least one LLM available")
-    add("Voice (Sarvam)", bool(cfg and cfg.voice_ready()), "STT/TTS for meetings")
+    add("AI (cloud keys)", bool(cfg and (cfg.openai_key() or cfg.anthropic_key() or cfg.gemini_key() or cfg.grok_key())), "OpenAI / Anthropic / Gemini / Grok")
+    add("AI ready", bool(cfg and cfg.ai_ready()), "At least one cloud LLM configured")
+    add("Voice (Deepgram / Sarvam)", bool(cfg and cfg.voice_ready()), "STT/TTS for meetings & calls")
 
     uploads = Path(settings.uploads_dir)
     add("Uploads directory", uploads.exists() and uploads.is_dir(), str(uploads.resolve()))

@@ -22,16 +22,9 @@ docker compose up -d --build
 | `DATABASE_URL` | Yes | `sqlite:///./data/FoundrOS.db` or `postgresql://...` |
 | `CORS_ORIGINS` | Yes | Your frontend origin(s) |
 | `OPENAI_API_KEY` | One of | Or org-level keys in Settings |
-| `OLLAMA_BASE_URL` | For offline | Default `http://127.0.0.1:11434` |
 | `SARVAM_API_KEY` | For voice | STT/TTS in Meeting Room |
 
-## Offline AI (Ollama)
-
-1. Install [Ollama](https://ollama.com)
-2. `ollama pull llama3.2`
-3. Set `OLLAMA_BASE_URL` and assign **ollama** provider to agents in Settings
-
-Cloud keys are optional when Ollama is reachable. Voice still needs Sarvam or future local STT.
+Cloud LLM keys (OpenAI, Anthropic, Gemini, Grok) can live in `backend/.env` or per-org in Settings.
 
 ## Autonomous standup flow
 

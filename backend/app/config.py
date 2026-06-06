@@ -12,8 +12,8 @@ class Settings(BaseSettings):
     anthropic_api_key: str = ""
     gemini_api_key: str = ""
     sarvam_api_key: str = ""
-    ollama_base_url: str = "http://127.0.0.1:11434"
-    ollama_model: str = "llama3.2"
+    deepgram_api_key: str = ""
+    xai_api_key: str = ""
     google_client_id: str = ""
     google_client_secret: str = ""
     google_redirect_uri: str = "http://localhost:8000/api/v1/integrations/google/callback"
@@ -37,10 +37,18 @@ class Settings(BaseSettings):
     stripe_client_secret: str = ""
     zoho_client_id: str = ""
     zoho_client_secret: str = ""
+    # Zoho datacenter: https://accounts.zoho.in (India) or https://accounts.zoho.com (US/EU)
+    zoho_accounts_domain: str = "https://accounts.zoho.in"
+    serper_api_key: str = ""
     hubspot_client_id: str = ""
     hubspot_client_secret: str = ""
     twitter_client_id: str = ""
     twitter_client_secret: str = ""
+
+    # Optional plugins (plug in/out without code changes)
+    external_meeting_enabled: bool = True
+    meet_bot_headless: bool = True
+    meet_bot_display_name: str = "Maya (FoundrOS AI)"
 
     class Config:
         env_file = ".env"

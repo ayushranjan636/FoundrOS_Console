@@ -1,12 +1,14 @@
 import { useEffect, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import { api, setToken } from "../api/client";
 
-type Step = "choose" | "create" | "join" | "team" | "providers" | "profile" | "done";
+type Step = "choose" | "create" | "join" | "invite" | "team" | "providers" | "profile" | "done";
 
 export default function OnboardingPage() {
   const nav = useNavigate();
-  const [step, setStep] = useState<Step>("choose");
+  const [searchParams] = useSearchParams();
+  const inviteToken = searchParams.get("invite") || "";
+  const [step, setStep] = useState<Step>(inviteToken ? "invite" : "choose");
   const [error, setError] = useState("");
   const [orgName, setOrgName] = useState("");
   const [orgCode, setOrgCode] = useState("");
@@ -18,6 +20,7 @@ export default function OnboardingPage() {
 
   useEffect(() => {
     api<any>("/orgs/catalog").then((d) => setCatalog(d.catalog || []));
+    if (inviteToken) return;
     api<any>("/orgs/me")
       .then((d) => {
         if (d.org.onboardingDone) nav("/");
@@ -25,7 +28,19 @@ export default function OnboardingPage() {
         setProfile((p) => ({ ...p, name: d.org.name || p.name }));
       })
       .catch(() => {});
-  }, [nav]);
+  }, [nav, inviteToken]);
+
+  async function acceptInvite() {
+    setError("");
+    try {
+      const d = await api<any>("/orgs/join", { method: "POST", body: JSON.stringify({ inviteToken }) });
+      if (d.token) setToken(d.token);
+      if (d.onboardingDone) nav("/");
+      else setError("This organization is still being set up. Ask the owner to finish onboarding.");
+    } catch (e: any) {
+      setError(e.message || "Could not accept invite.");
+    }
+  }
 
   async function createOrg() {
     setError("");
@@ -54,7 +69,7 @@ export default function OnboardingPage() {
       body: JSON.stringify({
         providers: [
           { type: "llm", provider: "openai", model: "gpt-4o-mini", apiKey: openaiKey, isDefault: true },
-          { type: "tts", provider: "sarvam", model: "bulbul:v3", apiKey: "", isDefault: true },
+          { type: "tts", provider: "sarvam", model: "bulbul:v2", apiKey: "", isDefault: true },
         ],
       }),
     });
@@ -88,6 +103,16 @@ export default function OnboardingPage() {
             <h2>Create organization</h2>
             <div className="field"><label>Name</label><input value={orgName} onChange={(e) => setOrgName(e.target.value)} /></div>
             <div className="ob-actions"><button className="btn ghost" onClick={() => setStep("choose")}>Back</button><button className="btn" onClick={createOrg}>Continue</button></div>
+          </>
+        )}
+        {step === "invite" && (
+          <>
+            <h2>Team invite</h2>
+            <p className="ob-sub">You were invited to join a workspace on FoundrOS. Sign in with the email that received the invite, then accept below.</p>
+            <div className="ob-actions">
+              <button className="btn" onClick={acceptInvite}>Accept invite</button>
+              <button className="btn ghost" onClick={() => setStep("choose")}>Create or join another org</button>
+            </div>
           </>
         )}
         {step === "join" && (

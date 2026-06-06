@@ -48,6 +48,13 @@ def _redirect(platform_key: str) -> str:
     return f"{base}/api/v1/integrations/oauth/{platform_key}/callback"
 
 
+def _zoho_oauth_urls() -> tuple[str, str]:
+    base = settings.zoho_accounts_domain.rstrip("/")
+    return f"{base}/oauth/v2/auth", f"{base}/oauth/v2/token"
+
+
+_zoho_auth, _zoho_token = _zoho_oauth_urls()
+
 PLATFORMS: dict[str, OAuthPlatformDef] = {
     "microsoft": OAuthPlatformDef(
         key="microsoft",
@@ -127,9 +134,9 @@ PLATFORMS: dict[str, OAuthPlatformDef] = {
         key="zoho",
         label="Zoho",
         providers=frozenset({"zoho_mail", "zoho_crm"}),
-        auth_url="https://accounts.zoho.com/oauth/v2/auth",
-        token_url="https://accounts.zoho.com/oauth/v2/token",
-        scopes=("ZohoMail.messages.ALL", "ZohoCRM.modules.ALL"),
+        auth_url=_zoho_auth,
+        token_url=_zoho_token,
+        scopes=("ZohoMail.messages.ALL", "ZohoMail.accounts.READ", "ZohoCRM.modules.ALL"),
         client_id_getter=lambda: settings.zoho_client_id,
         client_secret_getter=lambda: settings.zoho_client_secret,
         redirect_path="/api/v1/integrations/oauth/zoho/callback",
@@ -287,7 +294,13 @@ def _exchange(platform_key: str, code: str) -> dict:
         else:
             res = client.post(pdef.token_url, data=data, headers={"Content-Type": "application/x-www-form-urlencoded"})
         res.raise_for_status()
-        return res.json()
+        body = res.json()
+        if body.get("error"):
+            desc = body.get("error_description") or body.get("error")
+            raise ValueError(str(desc))
+        if not body.get("access_token"):
+            raise ValueError("OAuth response missing access_token")
+        return body
 
 
 def _fetch_profile(platform_key: str, token_data: dict) -> dict:
@@ -325,7 +338,7 @@ def _fetch_profile(platform_key: str, token_data: dict) -> dict:
         if platform_key == "stripe":
             return {"account_id": token_data.get("stripe_user_id"), "livemode": token_data.get("livemode")}
         if platform_key == "zoho":
-            return {"api_domain": token_data.get("api_domain"), "account_id": token_data.get("account_id")}
+            return _fetch_zoho_profile(token_data)
         if platform_key == "hubspot":
             return {"hub_id": token_data.get("hub_id"), "hub_domain": token_data.get("hub_domain")}
         if platform_key == "twitter":
@@ -340,7 +353,44 @@ def _fetch_profile(platform_key: str, token_data: dict) -> dict:
     return {}
 
 
+def _zoho_mail_host(api_domain: str) -> str:
+    d = (api_domain or "").lower()
+    if "zoho.eu" in d or "zohoapis.eu" in d:
+        return "https://mail.zoho.eu"
+    if "zoho.in" in d or "zohoapis.in" in d or ("zoho" in d and ".in" in d):
+        return "https://mail.zoho.in"
+    if "zoho.com.au" in d or "zohoapis.com.au" in d:
+        return "https://mail.zoho.com.au"
+    return "https://mail.zoho.com"
+
+
+def _fetch_zoho_profile(token_data: dict) -> dict:
+    access = token_data.get("access_token", "")
+    api_domain = token_data.get("api_domain") or "https://accounts.zoho.com"
+    profile: dict = {"api_domain": api_domain}
+    if not access:
+        return profile
+    mail_host = _zoho_mail_host(api_domain)
+    try:
+        with httpx.Client(timeout=15.0) as client:
+            res = client.get(
+                f"{mail_host}/api/accounts",
+                headers={"Authorization": f"Zoho-oauthtoken {access}"},
+            )
+            if res.status_code == 200:
+                accounts = res.json().get("data") or []
+                if accounts:
+                    acc = accounts[0]
+                    profile["account_id"] = acc.get("accountId") or acc.get("account_id")
+                    profile["email"] = acc.get("primaryEmailAddress") or acc.get("emailAddress")
+    except Exception:
+        pass
+    return profile
+
+
 def save_platform_connection(db: Session, org_id: str, platform_key: str, token_data: dict, profile: dict):
+    if not token_data.get("access_token"):
+        raise ValueError("OAuth did not return an access token")
     pdef = PLATFORMS[platform_key]
     payload = _token_payload(platform_key, token_data, profile)
     config = json.dumps(payload)
@@ -408,9 +458,12 @@ def integration_meta(db: Session, org_id: str, provider: str) -> dict:
     if row.config_json and status == "connected":
         try:
             cfg = json.loads(row.config_json)
-            profile = cfg.get("profile") or {}
-            account = profile.get("email") or profile.get("name") or profile.get("username") or profile.get("team")
-            connected_at = cfg.get("connected_at")
+            if cfg.get("type") != "api_key" and not cfg.get("access_token"):
+                status = "disconnected"
+            else:
+                profile = cfg.get("profile") or {}
+                account = profile.get("email") or profile.get("name") or profile.get("username") or profile.get("team")
+                connected_at = cfg.get("connected_at")
         except json.JSONDecodeError:
             pass
     return {"status": status, "account": account, "connectedAt": connected_at}

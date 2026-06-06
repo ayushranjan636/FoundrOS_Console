@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { Icon } from "../components/Icons";
 import { api, getToken } from "../api/client";
 import { useToast } from "../components/Toast";
+import { formatDateIST } from "../lib/formatTime";
 
 type Doc = { id: string; filename: string; mimeType: string; size: number; excerpt: string; createdAt: string };
 
@@ -137,7 +138,7 @@ export default function FoundersOfficePage() {
                   <Icon name="drafts" size={18} />
                   <div>
                     <strong>{d.filename}</strong>
-                    <span className="text-caption">{(d.size / 1024).toFixed(1)} KB · {new Date(d.createdAt).toLocaleDateString()}</span>
+                    <span className="text-caption">{(d.size / 1024).toFixed(1)} KB · {formatDateIST(d.createdAt)}</span>
                   </div>
                 </button>
                 <div className="file-row-actions">

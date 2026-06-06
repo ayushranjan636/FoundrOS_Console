@@ -992,3 +992,12 @@ select:focus-visible {
 .team-catalog { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 12px; }
 .team-card { flex-direction: column; align-items: center; text-align: center; min-height: 200px; }
 .team-card .text-caption { font-size: var(--text-xs); margin-top: 4px; opacity: 0.85; }
+.human-team-list { display: flex; flex-direction: column; gap: 10px; margin-top: 12px; }
+.human-team-row { align-items: center; gap: 14px; }
+.human-team-avatar {
+  width: 40px; height: 40px; border-radius: 12px;
+  display: grid; place-items: center; font-weight: 600;
+  background: var(--glass-2); border: 0.5px solid var(--glass-border);
+}
+.human-team-actions { display: flex; gap: 8px; align-items: center; flex-shrink: 0; }
+.human-team-actions select { min-width: 110px; }

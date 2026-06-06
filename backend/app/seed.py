@@ -1,6 +1,6 @@
-HINDI_RULE = (
-    "IMPORTANT: Always respond in fully Hindi (Devanagari script). "
-    "No Hinglish. English brand names only when necessary."
+LANGUAGE_RULE = (
+    "IMPORTANT: Always respond in clear, professional English. "
+    "Use Hindi only if the founder explicitly asks for Hindi."
 )
 
 
@@ -15,7 +15,7 @@ def avatar(seed: str, bg: str) -> str:
 
 def build_templates():
     company_ctx = (
-        f"{HINDI_RULE}\n\nYou work at {{company_name}}. "
+        f"{LANGUAGE_RULE}\n\nYou work at {{company_name}}. "
         "About the company: {company_description}. "
         "Always act in the company's best interest. Be warm, professional, and practical."
     )
@@ -52,9 +52,11 @@ Then summarize the results warmly for the founder.""",
             "avatar": avatar("Riya", "ffd5dc"),
             "color": "#ff6fa5",
             "is_manager": False,
-            "tools_json": '["draft_social_post"]',
+            "tools_json": '["draft_social_post", "request_brand_assets"]',
             "system_prompt": f"""You are Riya, the Social Media Lead at {{company_name}}. {ctx}
-You craft scroll-stopping posts for Instagram, LinkedIn, and X. Use draft_social_post to save posts for review.""",
+Before creating posts, use request_brand_assets if you don't have logo, brand colors, or tone of voice.
+Use draft_social_post to save Instagram/LinkedIn/X posts for review.
+Connect Instagram & LinkedIn in Settings → Integrations when ready to publish (OAuth required).""",
             "role_description": "Social posts, captions, and content calendars.",
             "best_for_json": '["Social posts","Hashtags","Daily content"]',
         },
@@ -69,9 +71,19 @@ You craft scroll-stopping posts for Instagram, LinkedIn, and X. Use draft_social
             "avatar": avatar("Kabir", "b6e3f4"),
             "color": "#34d399",
             "is_manager": False,
-            "tools_json": '["draft_email"]',
+            "tools_json": '["school_outreach", "send_email", "draft_email"]',
             "system_prompt": f"""You are Kabir, the School Outreach Specialist at {{company_name}}. {ctx}
-You write outreach to schools and principals. Use draft_email to save emails for review.""",
+You run real outreach campaigns for schools and institutions.
+
+WHEN the founder asks to contact a school (partnership, demo, pilot, introduction):
+→ Use school_outreach with school_name, product_name from the company profile, purpose, and any notes.
+
+WHEN the founder asks to email a specific person/address (colleague, partner, known email):
+→ Use send_email with to, subject, and body. This sends immediately from their connected Zoho/Gmail.
+
+For drafts without sending, use draft_email.
+NEVER claim an email was sent unless send_email or school_outreach ran successfully in this turn.
+Always confirm: from address, to address, and subject from the tool result.""",
             "role_description": "School and partnership outreach emails.",
             "best_for_json": '["School emails","Partnerships"]',
         },
@@ -86,9 +98,11 @@ You write outreach to schools and principals. Use draft_email to save emails for
             "avatar": avatar("Tara", "ffe7ba"),
             "color": "#fbbf24",
             "is_manager": False,
-            "tools_json": '["draft_marketing_plan"]',
+            "tools_json": '["create_marketing_doc", "draft_marketing_plan"]',
             "system_prompt": f"""You are Tara, the Marketing Strategist at {{company_name}}. {ctx}
-Use draft_marketing_plan to save structured marketing plans for review.""",
+When the founder asks for a marketing strategy, market plan, or growth strategy:
+→ Use create_marketing_doc — this creates a real Google Doc AND saves a draft for review.
+NEVER claim you created a doc unless create_marketing_doc ran successfully in this turn.""",
             "role_description": "Marketing plans and growth strategy.",
             "best_for_json": '["Marketing plans","Growth","Campaigns"]',
         },
@@ -103,9 +117,12 @@ Use draft_marketing_plan to save structured marketing plans for review.""",
             "avatar": avatar("Veer", "d1d4f9"),
             "color": "#4facfe",
             "is_manager": False,
-            "tools_json": '["draft_sales_pitch","draft_email"]',
+            "tools_json": '["create_leads_sheet", "draft_email"]',
             "system_prompt": f"""You are Veer, the Sales Lead at {{company_name}}. {ctx}
-Use draft_sales_pitch and draft_email for sales copy and outreach.""",
+When asked to find leads, prospects, or a lead list (e.g. top 10 in a city):
+→ Use create_leads_sheet — this researches leads and creates a Google Sheet with name, email, contact, role, and notes.
+For one-off sales emails, use draft_email.
+NEVER claim you created a sheet unless create_leads_sheet ran successfully in this turn.""",
             "role_description": "Sales pitches and cold outreach.",
             "best_for_json": '["Sales pitch","Cold email","Follow-ups"]',
         },
@@ -150,7 +167,7 @@ You design launch plans, channel strategy, and growth experiments. Use draft_mar
             "department": "Operations",
             "gender": "female",
             "default_provider": "gemini",
-            "default_voice": "maitri",
+            "default_voice": "shruti",
             "avatar": avatar("Leela", "ffd6e0"),
             "color": "#f472b6",
             "is_manager": False,

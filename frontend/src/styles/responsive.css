@@ -290,6 +290,8 @@ body, #root {
     --shell-header: 52px;
     --chat-h: clamp(220px, 45dvh, 400px);
     --feed-h: clamp(200px, 35dvh, 360px);
+    --main-pad-x: 16px;
+    --main-pad-y: 16px;
   }
 
   .mobile-header {
@@ -300,28 +302,34 @@ body, #root {
     display: block;
   }
 
+  /* Single-column shell — sidebar is drawer only, never a visible rail */
   .app,
-  .app.collapsed {
+  .app.collapsed,
+  .app.is-mobile {
     display: flex;
     flex-direction: column;
-    grid-template-columns: unset;
+    grid-template-columns: 1fr !important;
     height: var(--app-h);
     min-height: var(--app-h);
     overflow: hidden;
   }
 
-  .sidebar {
+  .app.is-mobile .sidebar,
+  .app .sidebar {
     position: fixed;
     top: 0;
     left: 0;
     bottom: 0;
-    width: min(280px, calc(100vw - 48px));
+    width: min(300px, calc(100vw - 40px));
+    max-width: none;
     height: var(--app-h) !important;
     margin: 0;
     border-radius: 0 var(--radius-xl) var(--radius-xl) 0;
     z-index: 100;
-    transform: translateX(calc(-100% - 8px));
-    transition: transform 0.32s var(--ease-spring);
+    transform: translateX(-110%);
+    visibility: hidden;
+    pointer-events: none;
+    transition: transform 0.32s var(--ease-spring), visibility 0.32s;
     border-right: 1px solid var(--glass-border);
     padding-top: calc(20px + var(--safe-top));
     padding-bottom: calc(20px + var(--safe-bottom));
@@ -331,36 +339,44 @@ body, #root {
     align-items: stretch !important;
   }
 
-  .app.nav-open .sidebar {
+  .app.nav-open .sidebar,
+  .app.is-mobile.nav-open .sidebar {
     transform: translateX(0);
+    visibility: visible;
+    pointer-events: auto;
     box-shadow: 0 0 60px rgba(0, 0, 0, 0.35);
   }
 
-  .app.collapsed .brand .brand-text,
-  .app.collapsed .nav a .label,
-  .app.collapsed .theme-toggle .label,
-  .app.collapsed .statusbox .row .txt,
-  .sidebar .brand .brand-text,
-  .sidebar .nav a .label,
-  .sidebar .theme-toggle .label,
-  .sidebar .statusbox .row .txt {
+  .app.is-mobile .sidebar.collapsed,
+  .app .sidebar.collapsed {
+    max-width: none;
+    width: min(300px, calc(100vw - 40px));
+    padding: calc(20px + var(--safe-top)) calc(14px + var(--safe-left)) calc(20px + var(--safe-bottom));
+  }
+
+  .app.is-mobile .brand .brand-text,
+  .app.is-mobile .nav a .label,
+  .app.is-mobile .theme-toggle .label,
+  .app.nav-open .brand .brand-text,
+  .app.nav-open .nav a .label,
+  .app.nav-open .theme-toggle .label {
     display: flex !important;
   }
 
-  .app.collapsed .side-top,
-  .sidebar .side-top {
+  .app.is-mobile .side-top,
+  .app.nav-open .side-top {
     flex-direction: row !important;
     justify-content: space-between !important;
   }
 
-  .app.collapsed .nav a,
-  .sidebar .nav a {
+  .app.is-mobile .nav a,
+  .app.nav-open .nav a {
     justify-content: flex-start !important;
     padding: 10px 12px !important;
   }
 
-  .app.collapsed .theme-toggle,
-  .sidebar .theme-toggle {
+  .app.is-mobile .theme-toggle,
+  .app.nav-open .theme-toggle {
     justify-content: flex-start !important;
   }
 
@@ -379,10 +395,50 @@ body, #root {
   .main {
     flex: 1;
     min-height: 0;
-    overflow-y: auto;
+    width: 100%;
+    max-width: 100%;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    padding: calc(52px + var(--safe-top) + 12px) var(--main-pad-x) calc(20px + var(--safe-bottom));
+  }
+
+  .main-body {
     overflow-x: hidden;
     -webkit-overflow-scrolling: touch;
-    padding: calc(52px + var(--safe-top) + var(--main-pad-y)) var(--main-pad-x) calc(24px + var(--safe-bottom));
+  }
+
+  .page-head h2 {
+    font-size: clamp(20px, 5.5vw, 26px);
+  }
+
+  .hero-actions {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .hero-actions .btn {
+    width: 100%;
+    justify-content: center;
+  }
+
+  .hero-team-count {
+    margin-top: 12px;
+  }
+
+  .text-display {
+    font-size: clamp(26px, 7vw, 36px) !important;
+  }
+
+  .insights-hero {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .analytics-split {
+    grid-template-columns: 1fr;
+  }
+
+  .activity-page {
     max-width: none;
   }
 
@@ -402,17 +458,18 @@ body, #root {
   }
 
   .team-grid {
-    grid-template-columns: repeat(auto-fill, minmax(min(100%, 150px), 1fr));
-    gap: 10px;
+    grid-template-columns: 1fr;
+    gap: 12px;
   }
 
   .emp .ava {
-    width: 60px;
-    height: 60px;
+    width: 56px;
+    height: 56px;
   }
 
   .emp-actions {
-    flex-direction: column;
+    flex-direction: row;
+    flex-wrap: wrap;
   }
 
   .chat-head {
@@ -569,6 +626,37 @@ body, #root {
     grid-template-columns: 1fr;
   }
 
+  .settings-layout,
+  .settings-tabs {
+    flex-direction: column;
+  }
+
+  .settings-nav {
+    flex-direction: row;
+    overflow-x: auto;
+    flex-wrap: nowrap;
+    -webkit-overflow-scrolling: touch;
+    padding-bottom: 8px;
+  }
+
+  .notif-layout {
+    grid-template-columns: 1fr;
+  }
+
+  .notif-list {
+    max-height: 220px;
+    border-right: none;
+    border-bottom: 0.5px solid var(--glass-border);
+  }
+
+  .cmd-overlay {
+    padding-top: calc(52px + var(--safe-top));
+  }
+
+  .cmd-panel {
+    width: calc(100% - 24px);
+  }
+
   .ambient-orb-1 { width: min(520px, 90vw); height: min(520px, 90vw); }
   .ambient-orb-2 { width: min(420px, 75vw); height: min(420px, 75vw); }
   .ambient-orb-3 { width: min(280px, 55vw); height: min(280px, 55vw); }
@@ -577,7 +665,11 @@ body, #root {
 /* ===================== SMALL PHONES (≤480px) ===================== */
 @media (max-width: 480px) {
   .team-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-columns: 1fr;
+  }
+
+  .insights-hero {
+    grid-template-columns: 1fr;
   }
 
   .stat-grid {

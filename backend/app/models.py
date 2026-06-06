@@ -38,6 +38,9 @@ class Organization(Base):
     enable_visuals: Mapped[bool] = mapped_column(Boolean, default=True)
     budget_inr: Mapped[float] = mapped_column(Float, default=0)
     company_context: Mapped[str] = mapped_column(Text, nullable=True)
+    tagline: Mapped[str] = mapped_column(String(512), nullable=True)
+    short_pitch: Mapped[str] = mapped_column(Text, nullable=True)
+    one_liner: Mapped[str] = mapped_column(String(512), nullable=True)
     company_trained_at: Mapped[datetime] = mapped_column(DateTime, nullable=True)
     standup_time: Mapped[str] = mapped_column(String(8), default="20:00")
     standup_enabled: Mapped[bool] = mapped_column(Boolean, default=True)
@@ -61,6 +64,19 @@ class OrgMember(Base):
     joined_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
     org: Mapped["Organization"] = relationship(back_populates="members")
     user: Mapped["User"] = relationship(back_populates="memberships")
+
+
+class OrgInvite(Base):
+    __tablename__ = "org_invites"
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=uid)
+    org_id: Mapped[str] = mapped_column(ForeignKey("organizations.id", ondelete="CASCADE"), index=True)
+    email: Mapped[str] = mapped_column(String(255), index=True)
+    role: Mapped[str] = mapped_column(String(32), default="member")
+    token: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    invited_by: Mapped[str] = mapped_column(String(255))
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    expires_at: Mapped[datetime] = mapped_column(DateTime)
+    accepted_at: Mapped[datetime] = mapped_column(DateTime, nullable=True)
 
 
 class EmployeeTemplate(Base):
@@ -131,6 +147,8 @@ class Task(Base):
     ai_employee_id: Mapped[str] = mapped_column(ForeignKey("org_ai_employees.id"), nullable=True)
     kpi_tag: Mapped[str] = mapped_column(String(128), nullable=True)
     result: Mapped[str] = mapped_column(Text, nullable=True)
+    created_by: Mapped[str] = mapped_column(String(128), nullable=True)
+    done_by: Mapped[str] = mapped_column(String(128), nullable=True)
     due_at: Mapped[datetime] = mapped_column(DateTime, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
 
@@ -158,6 +176,23 @@ class Draft(Base):
     status: Mapped[str] = mapped_column(String(32), default="pending")
     meta_json: Mapped[str] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+
+
+class AgentJob(Base):
+    __tablename__ = "agent_jobs"
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=uid)
+    org_id: Mapped[str] = mapped_column(ForeignKey("organizations.id", ondelete="CASCADE"), index=True)
+    job_type: Mapped[str] = mapped_column(String(64), index=True)
+    assignee_id: Mapped[str] = mapped_column(String(32), index=True)
+    status: Mapped[str] = mapped_column(String(32), default="queued", index=True)
+    created_by: Mapped[str] = mapped_column(String(128))
+    request_text: Mapped[str] = mapped_column(Text)
+    meta_json: Mapped[str] = mapped_column(Text, nullable=True)
+    result: Mapped[str] = mapped_column(Text, nullable=True)
+    error: Mapped[str] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    started_at: Mapped[datetime] = mapped_column(DateTime, nullable=True)
+    completed_at: Mapped[datetime] = mapped_column(DateTime, nullable=True)
 
 
 class MeetingLine(Base):
@@ -191,6 +226,7 @@ class Notification(Base):
     __tablename__ = "notifications"
     id: Mapped[str] = mapped_column(String(32), primary_key=True, default=uid)
     org_id: Mapped[str] = mapped_column(ForeignKey("organizations.id", ondelete="CASCADE"), index=True)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id"), nullable=True, index=True)
     kind: Mapped[str] = mapped_column(String(32))
     title: Mapped[str] = mapped_column(String(512))
     body: Mapped[str] = mapped_column(Text, default="")
@@ -230,6 +266,17 @@ class ChatMessage(Base):
     role: Mapped[str] = mapped_column(String(16))
     content: Mapped[str] = mapped_column(Text)
     attachments_json: Mapped[str] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+
+
+class DirectMessage(Base):
+    __tablename__ = "direct_messages"
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=uid)
+    org_id: Mapped[str] = mapped_column(ForeignKey("organizations.id", ondelete="CASCADE"), index=True)
+    from_user_id: Mapped[str] = mapped_column(ForeignKey("users.id"), index=True)
+    to_user_id: Mapped[str] = mapped_column(ForeignKey("users.id"), index=True)
+    content: Mapped[str] = mapped_column(Text)
+    read: Mapped[bool] = mapped_column(Boolean, default=False)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
 
 
@@ -283,6 +330,18 @@ class CompanyDocument(Base):
     storage_path: Mapped[str] = mapped_column(String(1024))
     excerpt: Mapped[str] = mapped_column(Text, default="")
     full_text: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+
+
+class KnowledgeEntry(Base):
+    __tablename__ = "knowledge_entries"
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=uid)
+    org_id: Mapped[str] = mapped_column(ForeignKey("organizations.id", ondelete="CASCADE"), index=True)
+    source_type: Mapped[str] = mapped_column(String(32), index=True)
+    source_id: Mapped[str] = mapped_column(String(64), index=True)
+    title: Mapped[str] = mapped_column(String(512))
+    excerpt: Mapped[str] = mapped_column(Text, default="")
+    url: Mapped[str] = mapped_column(String(1024), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
 
 

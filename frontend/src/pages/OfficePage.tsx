@@ -4,9 +4,13 @@ import { Icon } from "../components/Icons";
 import { api } from "../api/client";
 import ChatComposer, { type PendingAttachment } from "../components/ChatComposer";
 import { ChatAttachments } from "../components/ChatAttachments";
+import { useRealtime } from "../realtime/RealtimeProvider";
+import { useToast } from "../components/Toast";
+import { formatTimeIST } from "../lib/formatTime";
 
 interface Employee {
   id: string;
+  type?: "ai";
   name: string;
   role: string;
   department: string;
@@ -16,27 +20,42 @@ interface Employee {
   isManager: boolean;
 }
 
+interface OrgMember {
+  id: string;
+  type: "user";
+  name: string;
+  email: string;
+  role: string;
+  handle: string;
+  isYou: boolean;
+}
+
 const ACTIVITY_PREVIEW = 5;
 
 export default function OfficePage() {
   const [employees, setEmployees] = useState<Employee[]>([]);
+  const [members, setMembers] = useState<OrgMember[]>([]);
+  const { inviteCall } = useRealtime();
+  const { toast } = useToast();
+  const navigate = useNavigate();
   const [activity, setActivity] = useState<any[]>([]);
-  const [status, setStatus] = useState<{ aiReady: boolean; voiceReady: boolean; model: string } | null>(null);
   const [messages, setMessages] = useState<{ role: string; text: string; attachments?: PendingAttachment[] }[]>([
     { role: "bot", text: "Hi! I'm your AI manager. Tell me what you need and I'll coordinate the team." },
   ]);
   const [briefing, setBriefing] = useState<string>("");
-  const [inboxCount, setInboxCount] = useState(0);
+  const [notifCount, setNotifCount] = useState(0);
   const [searchQ, setSearchQ] = useState("");
   const [searchResults, setSearchResults] = useState<any[]>([]);
   const sinceRef = useRef(0);
   const endRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    api<any>("/workspace/employees").then((d) => setEmployees(d.employees)).catch(() => {});
-    api<any>("/workspace/status").then(setStatus).catch(() => {});
+    api<any>("/workspace/employees").then((d) => {
+      setEmployees(d.employees || []);
+      setMembers((d.members || []).filter((m: OrgMember) => !m.isYou));
+    }).catch(() => {});
     api<any>("/workspace/briefing").then((d) => setBriefing(d.briefing)).catch(() => {});
-    api<any>("/workspace/inbox").then((d) => setInboxCount(d.count || 0)).catch(() => {});
+    api<any>("/workspace/notifications").then((d) => setNotifCount(d.count || 0)).catch(() => {});
     api<any>("/workspace/chat/history").then((d) => {
       if (d.messages?.length) setMessages(d.messages);
       else setMessages([{ role: "bot", text: "Hi! I'm your AI manager. Tell me what you need and I'll coordinate the team." }]);
@@ -78,10 +97,9 @@ export default function OfficePage() {
   }
 
   const manager = employees.find((e) => e.isManager);
-  const navigate = useNavigate();
 
   function searchHref(r: { type: string; href?: string }) {
-    return r.href || (r.type === "task" ? "/tasks" : r.type === "draft" ? "/inbox" : "/");
+    return r.href || (r.type === "task" ? "/tasks" : r.type === "draft" ? "/drafts" : "/notifications");
   }
 
   return (
@@ -96,19 +114,11 @@ export default function OfficePage() {
         <div className="hero-actions">
           <Link to="/meeting" className="btn"><Icon name="meeting" size={16} /> Start meeting</Link>
           <Link to="/tasks" className="btn btn-secondary"><Icon name="tasks" size={16} /> View tasks</Link>
-          <Link to="/inbox" className="btn btn-secondary"><Icon name="drafts" size={16} /> Inbox{inboxCount > 0 ? ` (${inboxCount})` : ""}</Link>
+          <Link to="/notifications" className="btn btn-secondary"><Icon name="drafts" size={16} /> Notifications{notifCount > 0 ? ` (${notifCount})` : ""}</Link>
         </div>
-        <div className="hero-stat-row">
-          <span className="hero-stat">
-            <span className={`dot ${status?.aiReady ? "" : "off"}`} />
-            {status?.aiReady ? status.model : "Connect API keys"}
-          </span>
-          <span className="hero-stat">
-            <span className={`dot ${status?.voiceReady ? "" : "off"}`} />
-            {status?.voiceReady ? "Voice ready" : "Voice pending"}
-          </span>
-          <span className="hero-stat">{employees.length} team members</span>
-        </div>
+        <p className="text-caption hero-team-count">
+          {employees.length + members.length + 1} team members online
+        </p>
       </section>
 
       {briefing && (
@@ -137,7 +147,43 @@ export default function OfficePage() {
       <div className="panel panel-shine panel-spaced lg-card-elevated">
         <span className="lg-edge" aria-hidden="true" />
         <h3>The Team</h3>
+        <p className="text-caption" style={{ marginBottom: 12 }}>
+          {members.length > 0
+            ? `${members.length} teammate${members.length === 1 ? "" : "s"} · ${employees.length} AI`
+            : `${employees.length} AI teammates`}
+        </p>
         <div className="team-grid stagger">
+          {members.map((m) => (
+            <div key={m.id} className="emp emp-clickable human">
+              <span className="human-tag">Teammate</span>
+              <span className="ava user-ava">{m.name[0]?.toUpperCase()}</span>
+              <div className="name">{m.name}</div>
+              <div className="role">{m.role}</div>
+              <div className="emp-actions">
+                <Link to={`/chat/u/${m.id}`} className="emp-action">
+                  <Icon name="chat" size={15} /> Message
+                </Link>
+                <button
+                  type="button"
+                  className="emp-action call"
+                  onClick={async () => {
+                    try {
+                      const res = await inviteCall(m.id, "direct");
+                      toast(`Calling ${m.name}…`);
+                      navigate(`/call/u/${m.id}?room=${res.roomId}&outgoing=${res.callId}`);
+                    } catch (err: any) {
+                      toast(err.message || "Call failed", "err");
+                    }
+                  }}
+                >
+                  <Icon name="phone" size={15} /> Call
+                </button>
+                <Link to={`/meeting?invite=${m.id}`} className="emp-action">
+                  <Icon name="meeting" size={15} /> Meet
+                </Link>
+              </div>
+            </div>
+          ))}
           {employees.map((e) => (
             <div key={e.id} className="emp emp-clickable">
               {e.isManager && <span className="boss-tag">Manager</span>}
@@ -179,20 +225,20 @@ export default function OfficePage() {
           <span className="lg-edge" aria-hidden="true" />
           <div className="activity-panel-head">
             <h3>Live activity</h3>
-            <Link to="/analytics" className="activity-view-all">View all</Link>
+            <Link to="/activity" className="activity-view-all">View all</Link>
           </div>
           <div className="feed activity-feed">
             {activity.length === 0 && <p className="empty">Activity will appear here as your team works.</p>}
             {activity.slice(0, ACTIVITY_PREVIEW).map((a) => (
               <div key={a.id} className={`event ${a.kind}`}>
-                <span className="time">{new Date(a.ts).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</span>
+                <span className="time">{formatTimeIST(a.ts)}</span>
                 <span className="who">{a.actor}</span>
                 <div className="body">{a.content.slice(0, 120)}{a.content.length > 120 ? "…" : ""}</div>
               </div>
             ))}
           </div>
           {activity.length > ACTIVITY_PREVIEW && (
-            <Link to="/analytics" className="activity-view-all activity-view-all-foot">View all activity →</Link>
+            <Link to="/activity" className="activity-view-all activity-view-all-foot">View all activity →</Link>
           )}
         </div>
       </div>

@@ -17,8 +17,13 @@ export default function DraftsPage() {
       <div className="drafts">
         {drafts.map((d) => (
           <div className="draft" key={d.id}>
-            <span className="kind">{d.kind}</span>
+            <span className="kind">{d.kind.replace(/_/g, " ")}</span>
             <h3>{d.title}</h3>
+            {d.meta?.url && (
+              <p className="text-caption" style={{ marginBottom: 8 }}>
+                <a href={d.meta.url} target="_blank" rel="noreferrer">Open in Google ↗</a>
+              </p>
+            )}
             <pre>{d.body}</pre>
             <span className={`status-pill ${d.status}`}>{d.status}</span>
             {d.status === "pending" && (

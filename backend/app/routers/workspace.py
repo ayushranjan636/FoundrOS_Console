@@ -1,4 +1,6 @@
 import json
+import re
+import asyncio
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse
@@ -7,7 +9,7 @@ from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app.deps import get_org_context, require_onboarding_done
-from app.models import ActivityLog, Draft, MeetingLine, Task, UsageEvent
+from app.models import ActivityLog, Draft, MeetingLine, OrgMember, Task, UsageEvent, User
 from app.services.agents import add_meeting_line, handle_direct, handle_message, recent_meeting_context, run_meeting, run_meeting_turn
 from app.services.chat_attachments import attachment_meta, attachments_context, get_attachment, save_attachment
 from app.services.chat_store import get_chat_history, save_chat_exchange
@@ -16,7 +18,7 @@ from app.services.llm import complete
 from app.services.meetings import create_tasks_from_actions
 from app.services.notifications import list_notifications, mark_all_read, mark_read, unread_count
 from app.services.org_config import OrgConfig, get_employee, list_employees, can_manage_org
-from app.services.sarvam import speech_to_text, text_to_speech
+from app.services.voice import synthesize, transcribe
 from app.services.tools import log_activity
 
 router = APIRouter(prefix="/workspace", tags=["workspace"])
@@ -24,6 +26,18 @@ router = APIRouter(prefix="/workspace", tags=["workspace"])
 
 def _cfg(db: Session, org) -> OrgConfig:
     return OrgConfig(db, org)
+
+
+@router.get("/voice/test")
+async def voice_test(ctx=Depends(get_org_context), db: Session = Depends(get_db)):
+    _, org, _ = ctx
+    cfg = _cfg(db, org)
+    if not cfg.voice_ready():
+        raise HTTPException(400, "Add Deepgram or Sarvam API key in Settings → Voice.")
+    sample, provider = await synthesize("Hello! FoundrOS voice is working.", "anushka", cfg, gender="female")
+    if not sample:
+        raise HTTPException(502, f"{provider} TTS returned no audio — check your API key and quota.")
+    return {"ok": True, "voiceReady": True, "audio": sample, "provider": provider}
 
 
 @router.get("/status")
@@ -37,20 +51,36 @@ def status(ctx=Depends(get_org_context), db: Session = Depends(get_db)):
         "model": model,
         "aiReady": cfg.ai_ready(),
         "voiceReady": cfg.voice_ready(),
+        "ttsModel": cfg.tts_model(),
         "enableVisuals": org.enable_visuals,
     }
 
 
 @router.get("/employees")
 def employees(ctx=Depends(get_org_context), db: Session = Depends(get_db)):
-    _, org, _ = ctx
+    user, org, _ = ctx
     require_onboarding_done(org)
     cfg = _cfg(db, org)
     emps = list_employees(db, org.id)
+    members = []
+    for m in db.query(OrgMember).filter(OrgMember.org_id == org.id).all():
+        u = db.get(User, m.user_id)
+        if u:
+            handle = re.sub(r"[^a-z0-9]", "", u.name.split()[0].lower()) if u.name else "user"
+            members.append({
+                "id": u.id,
+                "type": "user",
+                "name": u.name,
+                "email": u.email,
+                "role": m.role,
+                "handle": handle,
+                "isYou": u.id == user.id,
+            })
     return {
         "employees": [
             {
                 "id": e.template_id,
+                "type": "ai",
                 "name": e.name,
                 "role": e.role,
                 "department": e.department,
@@ -63,7 +93,8 @@ def employees(ctx=Depends(get_org_context), db: Session = Depends(get_db)):
                 "isManager": e.is_manager,
             }
             for e in emps
-        ]
+        ],
+        "members": members,
     }
 
 
@@ -107,7 +138,7 @@ def chat_history(employeeId: str | None = None, ctx=Depends(get_org_context), db
 
 @router.post("/chat")
 async def chat(request: Request, ctx=Depends(get_org_context), db: Session = Depends(get_db)):
-    _, org, _ = ctx
+    user, org, _ = ctx
     require_onboarding_done(org)
     cfg = _cfg(db, org)
     if not cfg.ai_ready():
@@ -160,6 +191,16 @@ async def chat(request: Request, ctx=Depends(get_org_context), db: Session = Dep
 
     try:
         if employee_id:
+            if employee_id == "maya":
+                from app.config import settings as app_settings
+                if app_settings.external_meeting_enabled:
+                    from app.plugins import run_maya_chat_hooks
+
+                    hooked = run_maya_chat_hooks(db, org, user, cfg, prompt)
+                    if hooked:
+                        save_chat_exchange(db, org.id, employee_id, user_text or "(attachment)", hooked, att_meta or None)
+                        dispatch_webhook(db, org.id, "chat", {"type": "direct", "employeeId": employee_id, "message": user_text, "attachments": len(att_meta)})
+                        return {"reply": hooked, "attachments": att_meta}
             reply = handle_direct(db, org, cfg, employee_id, prompt)
             save_chat_exchange(db, org.id, employee_id, user_text or "(attachment)", reply, att_meta or None)
             dispatch_webhook(db, org.id, "chat", {"type": "direct", "employeeId": employee_id, "message": user_text, "attachments": len(att_meta)})
@@ -169,42 +210,136 @@ async def chat(request: Request, ctx=Depends(get_org_context), db: Session = Dep
             dispatch_webhook(db, org.id, "chat", {"type": "team", "message": user_text, "attachments": len(att_meta)})
     except ValueError as e:
         raise HTTPException(400, str(e))
+    except RuntimeError as e:
+        raise HTTPException(503, str(e))
     return {"reply": reply, "attachments": att_meta}
 
 
 @router.get("/notifications")
 def notifications(ctx=Depends(get_org_context), db: Session = Depends(get_db)):
-    _, org, _ = ctx
+    user, org, _ = ctx
     items = []
-    for n in list_notifications(db, org.id, limit=25, unread_only=True):
+    for n in list_notifications(db, org.id, user_id=user.id, limit=25, unread_only=True):
         items.append({
             "id": n.id,
             "kind": n.kind,
             "title": n.title,
             "subtitle": (n.body or "")[:160],
+            "body": n.body or "",
             "href": n.href or "/",
             "ts": n.created_at.isoformat(),
             "requiresAction": n.requires_action,
             "actionType": n.action_type,
+            "actionPayload": json.loads(n.action_payload_json or "{}"),
             "read": n.read,
         })
-    return {"count": unread_count(db, org.id), "items": items}
+    return {"count": unread_count(db, org.id, user_id=user.id), "items": items}
+
+
+@router.get("/notifications/feed")
+def notifications_feed(ctx=Depends(get_org_context), db: Session = Depends(get_db)):
+    user, org, _ = ctx
+    items = []
+    for n in list_notifications(db, org.id, user_id=user.id, limit=80, unread_only=False):
+        items.append({
+            "id": n.id,
+            "kind": n.kind,
+            "title": n.title,
+            "body": n.body or "",
+            "href": n.href or "/",
+            "ts": n.created_at.isoformat(),
+            "requiresAction": n.requires_action,
+            "actionType": n.action_type,
+            "actionPayload": json.loads(n.action_payload_json or "{}"),
+            "read": n.read,
+        })
+    return {"count": unread_count(db, org.id, user_id=user.id), "items": items}
+
+
+@router.post("/notifications/{notification_id}/action")
+def notification_quick_action(
+    notification_id: str,
+    body: dict,
+    ctx=Depends(get_org_context),
+    db: Session = Depends(get_db),
+):
+    """One-click approve / send / mark done from notifications."""
+    user, org, _ = ctx
+    from app.models import Notification
+
+    n = db.query(Notification).filter(Notification.id == notification_id, Notification.org_id == org.id).first()
+    if not n:
+        raise HTTPException(404, "Notification not found")
+    action = str(body.get("action") or "")
+    payload = json.loads(n.action_payload_json or "{}")
+
+    if n.action_type == "draft_review" and action == "approve":
+        draft_id = payload.get("draftId")
+        d = db.query(Draft).filter(Draft.id == draft_id, Draft.org_id == org.id).first()
+        if d:
+            d.status = "approved"
+            log_activity(db, org.id, "tool", user.name, f"Approved draft #{d.id}: {d.title}")
+        n.requires_action = False
+        n.read = True
+        db.commit()
+        return {"ok": True, "message": "Draft approved"}
+
+    if n.action_type == "draft_review" and action == "send":
+        draft_id = payload.get("draftId")
+        d = db.query(Draft).filter(Draft.id == draft_id, Draft.org_id == org.id).first()
+        if not d:
+            raise HTTPException(404, "Draft not found")
+        meta = json.loads(d.meta_json or "{}")
+        to_addr = meta.get("to") or payload.get("to")
+        if not to_addr:
+            raise HTTPException(400, "No recipient on this draft")
+        from app.services.email_send import EmailSendError, send_org_email
+
+        try:
+            send_org_email(db, org.id, to_addr, meta.get("subject") or d.title, d.body or "")
+        except EmailSendError as exc:
+            raise HTTPException(502, str(exc)) from exc
+        d.status = "approved"
+        meta["sent"] = True
+        d.meta_json = json.dumps(meta)
+        n.requires_action = False
+        n.read = True
+        db.commit()
+        return {"ok": True, "message": f"Sent to {to_addr}"}
+
+    if n.action_type == "task_done" and action == "done":
+        task_id = payload.get("taskId")
+        t = db.query(Task).filter(Task.id == task_id, Task.org_id == org.id).first()
+        if t:
+            t.status = "done"
+            t.done_by = user.name
+        n.requires_action = False
+        n.read = True
+        db.commit()
+        return {"ok": True, "message": "Task marked done"}
+
+    if action == "dismiss":
+        n.requires_action = False
+        n.read = True
+        db.commit()
+        return {"ok": True}
+    raise HTTPException(400, "Unknown action")
 
 
 @router.post("/notifications/read-all")
 def notifications_read_all(ctx=Depends(get_org_context), db: Session = Depends(get_db)):
-    _, org, _ = ctx
-    cleared = mark_all_read(db, org.id)
-    return {"ok": True, "cleared": cleared, "count": 0}
+    user, org, _ = ctx
+    cleared = mark_all_read(db, org.id, user_id=user.id)
+    return {"ok": True, "cleared": cleared, "count": unread_count(db, org.id, user_id=user.id)}
 
 
 @router.post("/notifications/{notification_id}/read")
 def notification_mark_read(notification_id: str, ctx=Depends(get_org_context), db: Session = Depends(get_db)):
-    _, org, _ = ctx
+    user, org, _ = ctx
     if notification_id in ("inbox", "tasks"):
         return {"ok": True}
-    mark_read(db, org.id, notification_id)
-    return {"ok": True, "count": unread_count(db, org.id)}
+    mark_read(db, org.id, notification_id, user_id=user.id)
+    return {"ok": True, "count": unread_count(db, org.id, user_id=user.id)}
 
 
 @router.get("/briefing")
@@ -212,36 +347,54 @@ def briefing(ctx=Depends(get_org_context), db: Session = Depends(get_db)):
     _, org, _ = ctx
     require_onboarding_done(org)
     cfg = _cfg(db, org)
-    pending = db.query(Draft).filter(Draft.org_id == org.id, Draft.status == "pending").count()
-    open_tasks = db.query(Task).filter(Task.org_id == org.id, Task.status != "done").count()
-    done_tasks = db.query(Task).filter(Task.org_id == org.id, Task.status == "done").count()
-    recent = (
-        db.query(ActivityLog)
-        .filter(ActivityLog.org_id == org.id)
-        .order_by(ActivityLog.id.desc())
-        .limit(8)
-        .all()
-    )
-    summary_lines = [f"- {a.actor}: {a.content[:120]}" for a in reversed(recent)]
-    manager = next((e for e in list_employees(db, org.id) if e.is_manager), None)
-    text = ""
-    if cfg.ai_ready() and manager:
-        try:
-            system = f"You are {manager.name}, Chief of Staff at {org.name}. Give a concise morning briefing in English (3-5 bullets)."
-            user = f"Pending drafts: {pending}. Open tasks: {open_tasks}. Done tasks: {done_tasks}.\nRecent activity:\n" + "\n".join(summary_lines or ["No recent activity."])
-            text, _ = complete(cfg, manager.provider, system, user, model=cfg.model_for_employee(manager))
-        except RuntimeError:
-            text = ""
+    from app.services.morning_briefing import build_briefing
+
+    data = build_briefing(db, org, cfg)
+    return data
+
+
+@router.get("/timeline")
+def timeline(limit: int = 80, ctx=Depends(get_org_context), db: Session = Depends(get_db)):
+    _, org, _ = ctx
+    from app.services.activity_feed import build_timeline
+
+    return {"items": build_timeline(db, org.id, limit=min(limit, 120))}
+
+
+@router.post("/command")
+def run_command(body: dict, ctx=Depends(get_org_context), db: Session = Depends(get_db)):
+    """Command palette — natural language shortcuts."""
+    user, org, _ = ctx
+    text = str(body.get("text") or "").strip().lower()
     if not text:
-        text = f"Good morning. You have {pending} drafts awaiting approval and {open_tasks} open tasks."
-    return {
-        "briefing": text,
-        "stats": {"pendingDrafts": pending, "openTasks": open_tasks, "doneTasks": done_tasks},
-        "recentActivity": [
-            {"id": a.id, "kind": a.kind, "actor": a.actor, "content": a.content, "ts": a.created_at.isoformat()}
-            for a in reversed(recent)
-        ],
-    }
+        raise HTTPException(400, "Empty command")
+    if text in ("meeting", "m", "meet"):
+        return {"action": "navigate", "href": "/meeting", "message": "Opening meeting…"}
+    if text in ("tasks", "t", "task"):
+        return {"action": "navigate", "href": "/tasks", "message": "Opening tasks…"}
+    if text in ("community", "c"):
+        return {"action": "navigate", "href": "/community", "message": "Opening community…"}
+    if text.startswith("assign veer") or "leads" in text:
+        from app.services.work_queue import enqueue_task_work
+        from app.models import uid
+
+        veer = get_employee(db, org.id, "veer")
+        t = Task(
+            id=uid(),
+            org_id=org.id,
+            title=text[:512],
+            description="From command palette",
+            status="todo",
+            assignee_type="ai",
+            ai_employee_id=veer.id if veer else None,
+            kpi_tag="command",
+            created_by=user.name,
+        )
+        db.add(t)
+        db.commit()
+        enqueue_task_work(db, org.id, t.id, "veer", t.title, t.description, user.name)
+        return {"action": "toast", "message": "Veer is building your lead sheet…", "href": "/tasks"}
+    return {"action": "navigate", "href": "/community", "message": f'Try: "assign veer 20 mumbai leads" or press M for meeting.'}
 
 
 @router.get("/inbox")
@@ -336,12 +489,26 @@ class DraftActionIn(BaseModel):
 
 @router.post("/drafts/{draft_id}")
 def draft_action(draft_id: int, body: DraftActionIn, ctx=Depends(get_org_context), db: Session = Depends(get_db)):
+    from app.services.email_send import EmailSendError, send_org_email
+
     _, org, _ = ctx
     d = db.query(Draft).filter(Draft.id == draft_id, Draft.org_id == org.id).first()
     if not d:
         raise HTTPException(404, "Draft not found.")
     if body.action == "approve":
         d.status = "approved"
+        meta = json.loads(d.meta_json or "{}")
+        if d.kind == "email" and not meta.get("sent"):
+            to_addr = (meta.get("to") or "").strip()
+            if to_addr:
+                try:
+                    send_org_email(db, org.id, to_addr, meta.get("subject") or d.title, d.body or "")
+                    meta["sent"] = True
+                    meta["sentOnApprove"] = True
+                    d.meta_json = json.dumps(meta)
+                    log_activity(db, org.id, "tool", d.author, f"Sent approved email to {to_addr} (draft #{d.id}).")
+                except EmailSendError as exc:
+                    raise HTTPException(502, str(exc)) from exc
     elif body.action == "reject":
         d.status = "rejected"
     else:
@@ -352,22 +519,56 @@ def draft_action(draft_id: int, body: DraftActionIn, ctx=Depends(get_org_context
 
 @router.get("/tasks")
 def get_tasks(ctx=Depends(get_org_context), db: Session = Depends(get_db)):
+    from app.models import OrgAIEmployee
+    from app.services.task_preview import preview_for_task
+
     _, org, _ = ctx
     rows = db.query(Task).filter(Task.org_id == org.id).order_by(Task.created_at.desc()).all()
+    emp_names: dict[str, str] = {}
+    emp_templates: dict[str, str] = {}
+    for e in db.query(OrgAIEmployee).filter(OrgAIEmployee.org_id == org.id).all():
+        emp_names[e.id] = e.name
+        emp_templates[e.id] = e.template_id
+    user_names: dict[str, str] = {}
+    for m in db.query(OrgMember).filter(OrgMember.org_id == org.id).all():
+        u = db.get(User, m.user_id)
+        if u:
+            user_names[u.id] = u.name
     return {
         "tasks": [
             {
                 "id": t.id,
                 "title": t.title,
                 "description": t.description,
+                "result": t.result,
                 "status": t.status,
                 "priority": t.priority,
                 "assigneeType": t.assignee_type,
+                "assigneeId": t.ai_employee_id if t.assignee_type == "ai" else t.user_id,
+                "assigneeName": (
+                    emp_names.get(t.ai_employee_id)
+                    if t.assignee_type == "ai"
+                    else user_names.get(t.user_id or "")
+                ),
+                "assigneeTemplate": emp_templates.get(t.ai_employee_id or ""),
+                "kpiTag": t.kpi_tag,
+                "createdBy": t.created_by,
+                "doneBy": t.done_by,
                 "dueAt": t.due_at.isoformat() if t.due_at else None,
                 "createdAt": t.created_at.isoformat(),
+                "preview": preview_for_task(db, org.id, t),
             }
             for t in rows
-        ]
+        ],
+        "members": [
+            {"id": m.user_id, "name": user_names.get(m.user_id, "Member")}
+            for m in db.query(OrgMember).filter(OrgMember.org_id == org.id).all()
+            if user_names.get(m.user_id)
+        ],
+        "agents": [
+            {"id": e.id, "templateId": e.template_id, "name": e.name}
+            for e in db.query(OrgAIEmployee).filter(OrgAIEmployee.org_id == org.id, OrgAIEmployee.enabled == True).all()  # noqa: E712
+        ],
     }
 
 
@@ -377,6 +578,7 @@ class TaskIn(BaseModel):
     status: str = "todo"
     priority: str = "medium"
     assigneeType: str = "ai"
+    assigneeId: str | None = None
     dueAt: str | None = None
 
 
@@ -384,20 +586,43 @@ class TaskUpdateIn(BaseModel):
     status: str | None = None
     priority: str | None = None
     title: str | None = None
+    description: str | None = None
+    result: str | None = None
+    assigneeType: str | None = None
+    assigneeId: str | None = None
 
 
 @router.patch("/tasks/{task_id}")
 def update_task(task_id: str, body: TaskUpdateIn, ctx=Depends(get_org_context), db: Session = Depends(get_db)):
-    _, org, _ = ctx
+    user, org, _ = ctx
     t = db.query(Task).filter(Task.id == task_id, Task.org_id == org.id).first()
     if not t:
         raise HTTPException(404, "Task not found.")
     if body.status is not None:
         t.status = body.status
+        if body.status == "done" and not t.done_by:
+            t.done_by = user.name
     if body.priority is not None:
         t.priority = body.priority
     if body.title is not None:
         t.title = body.title
+    if body.description is not None:
+        t.description = body.description
+    if body.result is not None:
+        t.result = body.result
+    if body.assigneeType is not None:
+        t.assignee_type = body.assigneeType
+        t.ai_employee_id = None
+        t.user_id = None
+    if body.assigneeId is not None:
+        if (body.assigneeType or t.assignee_type) == "user":
+            t.user_id = body.assigneeId
+            t.ai_employee_id = None
+            t.assignee_type = "user"
+        else:
+            t.ai_employee_id = body.assigneeId
+            t.user_id = None
+            t.assignee_type = "ai"
     db.commit()
     return {"ok": True}
 
@@ -406,7 +631,7 @@ def update_task(task_id: str, body: TaskUpdateIn, ctx=Depends(get_org_context), 
 def create_task(body: TaskIn, ctx=Depends(get_org_context), db: Session = Depends(get_db)):
     from datetime import datetime
 
-    _, org, _ = ctx
+    user, org, _ = ctx
     due = None
     if body.dueAt:
         try:
@@ -420,7 +645,12 @@ def create_task(body: TaskIn, ctx=Depends(get_org_context), db: Session = Depend
         status=body.status,
         priority=body.priority,
         assignee_type=body.assigneeType,
+        ai_employee_id=body.assigneeId if body.assigneeType == "ai" else None,
+        user_id=body.assigneeId if body.assigneeType == "user" else None,
         due_at=due,
+        kpi_tag="manual",
+        created_by=user.name,
+        done_by=user.name if body.status == "done" else None,
     )
     db.add(t)
     db.commit()
@@ -490,6 +720,10 @@ def analytics(ctx=Depends(get_org_context), db: Session = Depends(get_db)):
     )
     usage_inr = sum(e.cost_inr for e in db.query(UsageEvent).filter(UsageEvent.org_id == org.id).all())
     budget = org.budget_inr or 0
+    usage_by_provider: dict[str, float] = {}
+    for e in db.query(UsageEvent).filter(UsageEvent.org_id == org.id).all():
+        key = e.provider or e.service
+        usage_by_provider[key] = usage_by_provider.get(key, 0) + (e.cost_inr or 0)
 
     return {
         "totals": {
@@ -514,6 +748,7 @@ def analytics(ctx=Depends(get_org_context), db: Session = Depends(get_db)):
             "spentInr": round(usage_inr, 2),
             "budgetInr": budget,
             "budgetUsedPct": round((usage_inr / budget * 100), 1) if budget > 0 else 0,
+            "usageByProvider": {k: round(v, 2) for k, v in sorted(usage_by_provider.items(), key=lambda x: -x[1])},
         },
     }
 
@@ -577,7 +812,7 @@ async def meeting_speak(
     participantIds: str | None = Form(None),
     audio: UploadFile | None = File(None),
 ):
-    _, org, _ = ctx
+    user, org, _ = ctx
     require_onboarding_done(org)
     cfg = _cfg(db, org)
     if not cfg.ai_ready():
@@ -585,9 +820,12 @@ async def meeting_speak(
     user_text = (text or "").strip()
     if audio and not user_text:
         data = await audio.read()
-        user_text = await speech_to_text(data, audio.filename or "speech.webm", cfg)
+        try:
+            user_text, _stt = await transcribe(data, audio.filename or "speech.webm", cfg, language_code="en-IN")
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
     if not user_text:
-        raise HTTPException(400, "Could not hear anything.")
+        raise HTTPException(400, "Could not hear anything — tap the AI button, speak, then tap again to send.")
     pids = None
     if participantIds:
         try:
@@ -596,27 +834,46 @@ async def meeting_speak(
             pids = None
     add_meeting_line(db, org.id, "you", "You", user_text)
     result = run_meeting_turn(db, org, cfg, user_text, pids)
-    created_tasks = create_tasks_from_actions(db, org.id, result.get("actions") or [])
-    replies = []
-    for u in result["conversation"]:
+    created_tasks = create_tasks_from_actions(
+        db, org.id, result.get("actions") or [], created_by=user.name
+    )
+
+    async def build_reply(u: dict) -> dict | None:
         emp = get_employee(db, org.id, u["id"])
         if not emp:
-            continue
+            return None
         add_meeting_line(db, org.id, emp.template_id, emp.name, u["text"])
-        audio_url = await text_to_speech(u["text"], emp.voice, cfg)
-        replies.append(
-            {
-                "id": emp.template_id,
-                "name": emp.name,
-                "role": emp.role,
-                "avatar": emp.avatar,
-                "color": emp.color,
-                "gender": emp.gender,
-                "text": u["text"],
-                "audio": audio_url,
-            }
-        )
-    return {"userText": user_text, "replies": replies, "confirmed": result["confirmed"], "artifacts": result["artifacts"], "tasksCreated": created_tasks}
+        audio_url, tts_provider = await synthesize(u["text"], emp.voice, cfg, gender=emp.gender or "female")
+        return {
+            "id": emp.template_id,
+            "name": emp.name,
+            "role": emp.role,
+            "avatar": emp.avatar,
+            "color": emp.color,
+            "gender": emp.gender,
+            "text": u["text"],
+            "audio": audio_url,
+            "ttsProvider": tts_provider,
+        }
+
+    raw_replies = await asyncio.gather(*(build_reply(u) for u in result["conversation"]))
+    replies = [r for r in raw_replies if r]
+    voice_ready = cfg.voice_ready()
+    from app.services.meeting_recap import build_meeting_recap
+
+    recap = build_meeting_recap(created_tasks)
+    return {
+        "userText": user_text,
+        "replies": replies,
+        "confirmed": result["confirmed"],
+        "artifacts": result["artifacts"],
+        "tasksCreated": created_tasks,
+        "meetingRecap": recap,
+        "voiceReady": voice_ready,
+        "ttsOk": voice_ready and any(r.get("audio") for r in replies),
+        "ttsModel": cfg.tts_model(),
+        "ttsErrors": voice_ready and replies and not any(r.get("audio") for r in replies),
+    }
 
 
 @router.post("/calls/speak")
@@ -627,6 +884,8 @@ async def call_speak(
     text: str | None = Form(None),
     audio: UploadFile | None = File(None),
 ):
+    import logging
+    log = logging.getLogger("foundros.speak")
     _, org, _ = ctx
     require_onboarding_done(org)
     cfg = _cfg(db, org)
@@ -636,14 +895,27 @@ async def call_speak(
     user_text = (text or "").strip()
     if audio and not user_text:
         data = await audio.read()
-        user_text = await speech_to_text(data, audio.filename or "speech.webm", cfg)
+        try:
+            user_text, _stt = await transcribe(data, audio.filename or "speech.webm", cfg, language_code="en-IN")
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
     if not user_text:
-        raise HTTPException(400, "Could not hear anything.")
+        raise HTTPException(400, "Could not hear anything — speak clearly and try again.")
     reply_text = handle_direct(db, org, cfg, employeeId, user_text)
     save_chat_exchange(db, org.id, employeeId, user_text, reply_text)
-    audio_url = await text_to_speech(reply_text, emp.voice, cfg)
+    audio_url, tts_provider = await synthesize(reply_text, emp.voice, cfg, gender=emp.gender or "female")
+    audio_len = len(audio_url or "")
+    log.info(
+        "call_speak emp=%s user=%r reply_len=%s audio=%s voice_ready=%s",
+        employeeId,
+        user_text[:80],
+        len(reply_text),
+        f"{audio_len}chars" if audio_url else "NONE",
+        cfg.voice_ready(),
+    )
     return {
         "userText": user_text,
+        "voiceReady": cfg.voice_ready(),
         "reply": {
             "id": emp.template_id,
             "name": emp.name,

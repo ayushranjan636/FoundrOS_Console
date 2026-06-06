@@ -5,7 +5,7 @@ backend/.venv
 /.pnp
 .pnp.js
 
-# next.js
+# next.js (legacy — removed)
 /.next/
 /out/
 next-env.d.ts
@@ -22,12 +22,6 @@ __pycache__/
 *.py[cod]
 *.pyc
 
-# prisma
-/prisma/dev.db
-/prisma/dev.db-journal
-*.db
-*.db-journal
-
 # runtime-generated images
 /public/generated
 
@@ -42,5 +36,7 @@ backend/.env
 npm-debug.log*
 .vercel
 *.tsbuildinfo
-
-/lib/generated/prisma
+deploy.log
+.logwatch.txt
+.venv-meet/
+meet-storage-state.json

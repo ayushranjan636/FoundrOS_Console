@@ -4,6 +4,7 @@ import re
 from sqlalchemy.orm import Session
 
 from app.models import MeetingLine, OrgAIEmployee, Organization
+from app.services.company_profile import company_profile_for_ai
 from app.services.llm import complete
 from app.services.org_config import OrgConfig, get_employee, list_employees, resolve_prompt
 from app.services.tools import log_activity, run_agent_simple
@@ -39,6 +40,12 @@ def handle_direct(db: Session, org: Organization, cfg: OrgConfig, template_id: s
         raise ValueError("Employee not found.")
     log_activity(db, org.id, "message", "You", message, emp.name)
     suffix = "You are in a private 1:1 chat with the founder. Handle the request yourself."
+    if template_id == "kabir":
+        suffix += (
+            "\n\nIf they want to reach a school/institution, use school_outreach. "
+            "If they give a specific email address, use send_email (not draft_email). "
+            "Example send: [TOOL:send_email]{\"to\":\"person@company.com\",\"subject\":\"...\",\"body\":\"...\"}"
+        )
     reply = run_agent_simple(db, org, cfg, emp, message, suffix)
     log_activity(db, org.id, "message", emp.name, reply, "You")
     return reply
@@ -71,7 +78,7 @@ def run_meeting(
         active = all_emps
     roster = "\n".join(f"{e.template_id} = {e.name} ({e.role})" for e in active)
     prior = recent_meeting_context(db, org.id)
-    company = org.company_context or org.description or org.what_we_do or org.name
+    company = company_profile_for_ai(org, max_chars=2500)
     system = f"""You are the AI leadership team running a LIVE meeting for {org.name}.
 
 COMPANY CONTEXT:
@@ -81,12 +88,13 @@ PARTICIPANTS (use exact template_id in JSON):
 {roster}
 
 RULES:
-- Speak naturally in English (Hindi only if founder prefers).
+- Speak naturally — mirror the founder's language. Confident English, Hindi, or Hinglish (startup slang is fine: "ship it", "let's sync", "yeh kaam close karte hain").
 - Teammates respond to each other, not only the founder.
 - Manager coordinates standups: yesterday / today / blockers, then assigns owners.
 - If founder is offline, still run the standup — summarize decisions and distribute work.
 - Proactively suggest company improvements, product ideas, and growth experiments when relevant.
-- When work is agreed, add tasks with correct assigneeId (template_id from roster).
+- When work is agreed, add tasks with correct assigneeId (template_id from roster). Tasks run automatically after the meeting until complete.
+- For lead lists or spreadsheets → assign to Veer (uses Google Sheets). For strategy/docs/reports → assign to Tara (uses Google Docs). For posts → Riya.
 
 Return STRICT JSON only:
 {{"confirmed": boolean, "conversation": [{{"id": "<template_id>", "text": "<reply>"}}], "actions": [{{"type": "task", "title": "...", "description": "...", "assigneeId": "<template_id>", "priority": "low|medium|high"}}]}}"""
@@ -136,7 +144,7 @@ def run_meeting_turn(
     manager = next((e for e in active if e.is_manager), active[0])
     roster = "\n".join(f"{e.template_id} = {e.name} ({e.role})" for e in active)
     prior = recent_meeting_context(db, org.id)
-    company = org.company_context or org.description or org.what_we_do or org.name
+    company = company_profile_for_ai(org, max_chars=2000)
 
     system = f"""You are orchestrating a LIVE voice meeting for {org.name}. People are speaking on a call, so replies must sound natural and brief.
 
@@ -151,9 +159,11 @@ HOW A GOOD CALL WORKS — follow strictly:
 - A teammate speaks ONLY if their specific expertise is needed. Do NOT make everyone chime in. Silence from irrelevant teammates is correct and expected.
 - At most {max_speakers} teammate(s) may speak in one turn, and only add a second voice when it genuinely adds value (e.g. the manager hands off to a specialist).
 - Keep every reply SHORT and spoken: 1-3 sentences, conversational, no bullet lists, no markdown. It is read aloud by text-to-speech.
+- Match the founder's vibe: confident English, Hindi, or natural Hinglish with startup slang. Sound like a real Indian team on a call — warm, direct, not robotic.
 - If something is unclear, the speaker should ask one quick clarifying question instead of guessing.
-- Speak in English by default (use Hindi only if the founder clearly prefers it).
 - When the founder confirms concrete work, capture it as a task with the correct assigneeId (template_id).
+- Assigned tasks auto-execute after the meeting — agents keep working until done; do not say work is finished unless it truly is.
+- Route deliverables correctly: lead lists/spreadsheets → Veer (Google Sheets); strategy/docs → Tara (Google Docs); social posts → Riya.
 
 Return STRICT JSON only, no prose:
 {{"confirmed": boolean, "conversation": [{{"id": "<template_id>", "text": "<short spoken reply>"}}], "actions": [{{"type": "task", "title": "...", "description": "...", "assigneeId": "<template_id>", "priority": "low|medium|high"}}]}}"""
@@ -176,6 +186,21 @@ Return STRICT JSON only, no prose:
     return {"conversation": conversation, "confirmed": bool(parsed.get("confirmed")), "artifacts": [], "actions": actions}
 
 
-def add_meeting_line(db: Session, org_id: str, speaker_id: str, speaker_name: str, content: str):
-    db.add(MeetingLine(org_id=org_id, speaker_id=speaker_id, speaker_name=speaker_name, content=content))
+def add_meeting_line(
+    db: Session,
+    org_id: str,
+    speaker_id: str,
+    speaker_name: str,
+    content: str,
+    meeting_id: str | None = None,
+):
+    db.add(
+        MeetingLine(
+            org_id=org_id,
+            meeting_id=meeting_id,
+            speaker_id=speaker_id,
+            speaker_name=speaker_name,
+            content=content,
+        )
+    )
     db.commit()

@@ -82,7 +82,7 @@ Uses the same OAuth client as Workspace integrations, with a separate redirect U
 | Issue | Fix |
 |-------|-----|
 | `redirect_uri_mismatch` | In Google Console → Credentials → your OAuth client → **Authorized redirect URIs**, add the exact URI from `backend/.env` (`GOOGLE_AUTH_REDIRECT_URI`). Sign-in uses `/auth/google/callback` — not the frontend URL and not only the integrations callback. Add both `localhost` and `127.0.0.1` variants (see step 5 above). |
-| `access_denied` | User cancelled, or not in test users list |
+| `access_denied` / "has not completed the Google verification process" | OAuth app is in **Testing** mode. In Google Cloud → **OAuth consent screen** → **Test users**, add every Gmail that should connect (e.g. `you@gmail.com`). Or publish the app after verification. |
 | `Google OAuth not configured` | Add all three env vars and restart backend |
 | Token expired | FoundrOS auto-refreshes using refresh token |
 

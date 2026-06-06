@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import { Icon } from "../components/Icons";
 import SendButton from "../components/SendButton";
-import { api } from "../api/client";
+import RichMessage from "../components/RichMessage";
+import { formatTimeIST } from "../lib/formatTime";
+import { api, getToken, readJsonResponse } from "../api/client";
 import { useAuth } from "../auth/AuthContext";
 import { useToast } from "../components/Toast";
-import { getToken } from "../api/client";
 import { ChatAttachments } from "../components/ChatAttachments";
 import type { PendingAttachment } from "../components/ChatComposer";
 
@@ -32,19 +34,15 @@ type CommMsg = {
 };
 
 function renderContent(text: string) {
-  const parts = text.split(/(@[\w.-]+)/g);
-  return parts.map((p, i) =>
-    p.startsWith("@") ? (
-      <span key={i} className="mention">{p}</span>
-    ) : (
-      <span key={i}>{p}</span>
-    )
-  );
+  return <RichMessage text={text} />;
 }
+
+const AGENT_NAMES: Record<string, string> = { veer: "Veer", tara: "Tara", kabir: "Kabir", riya: "Riya", maya: "Maya" };
 
 export default function CommunityPage() {
   const { user } = useAuth();
   const { toast } = useToast();
+  const [searchParams, setSearchParams] = useSearchParams();
   const [participants, setParticipants] = useState<Participant[]>([]);
   const [messages, setMessages] = useState<CommMsg[]>([]);
   const [input, setInput] = useState("");
@@ -53,6 +51,7 @@ export default function CommunityPage() {
   const [mentionOpen, setMentionOpen] = useState(false);
   const [mentionFilter, setMentionFilter] = useState("");
   const [mentionIdx, setMentionIdx] = useState(0);
+  const [workingAgents, setWorkingAgents] = useState<string[]>([]);
   const endRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
@@ -67,24 +66,46 @@ export default function CommunityPage() {
       const msgs = m.messages || [];
       setMessages(msgs);
       if (msgs.length) lastIdRef.current = msgs[msgs.length - 1].id;
+      const mention = searchParams.get("mention");
+      if (mention) {
+        setInput((prev) => (prev ? prev : `@${mention} `));
+        const next = new URLSearchParams(searchParams);
+        next.delete("mention");
+        setSearchParams(next, { replace: true });
+        requestAnimationFrame(() => inputRef.current?.focus());
+      }
     }).catch(() => {});
   }, []);
 
   useEffect(() => {
+    const ms = workingAgents.length > 0 ? 3000 : 5000;
     const iv = setInterval(() => {
       const after = lastIdRef.current;
       if (!after) return;
       api<any>(`/workspace/community/messages?after=${after}`)
         .then((d) => {
+          if (d.workingAgents?.length) {
+            setWorkingAgents(d.workingAgents);
+          }
           if (d.messages?.length) {
             setMessages((prev) => [...prev, ...d.messages]);
             lastIdRef.current = d.messages[d.messages.length - 1].id;
+            setWorkingAgents((prev) =>
+              prev.filter((id) => {
+                const done = d.messages.some(
+                  (m: CommMsg) =>
+                    m.authorId === id &&
+                    (m.content.includes("Done,") || m.content.includes("I'm done") || m.content.includes("draft #"))
+                );
+                return !done;
+              })
+            );
           }
         })
         .catch(() => {});
-    }, 5000);
+    }, ms);
     return () => clearInterval(iv);
-  }, []);
+  }, [workingAgents.length]);
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -157,13 +178,22 @@ export default function CommunityPage() {
         headers: token ? { Authorization: `Bearer ${token}` } : {},
         body: fd,
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.detail || "Send failed");
-      const newMsgs = [data.message, ...(data.replies || [])].map((m: CommMsg) => m);
+      const data = await readJsonResponse(res) as {
+        detail?: string;
+        message?: CommMsg;
+        replies?: CommMsg[];
+        tasksCreated?: unknown[];
+        workingAgents?: string[];
+      };
+      if (!res.ok) throw new Error(typeof data.detail === "string" ? data.detail : "Send failed");
+      const newMsgs = [data.message, ...(data.replies || [])].filter(Boolean) as CommMsg[];
       setMessages((prev) => [...prev, ...newMsgs.map((m: CommMsg, i: number) =>
         i === 0 && sentAtt.length ? { ...m, attachments: sentAtt } : m
       )]);
       if (newMsgs.length) lastIdRef.current = newMsgs[newMsgs.length - 1].id;
+      if (data.workingAgents?.length) {
+        setWorkingAgents((prev) => [...new Set([...prev, ...data.workingAgents!])]);
+      }
       if (data.tasksCreated?.length) toast(`${data.tasksCreated.length} task(s) created from discussion`);
     } catch (err: any) {
       setInput(text);
@@ -197,7 +227,7 @@ export default function CommunityPage() {
         </p>
       </div>
 
-      <div className="community-layout panel panel-shine">
+      <div className="community-layout panel panel-shine voice-mobile">
         <aside className="community-sidebar">
           <h4>Online — {participants.length}</h4>
           <p className="text-caption">{userCount} people · {aiCount} AI teammates</p>
@@ -219,7 +249,9 @@ export default function CommunityPage() {
                   <strong>{p.name}</strong>
                   <span className="text-caption">{p.role}{p.isManager ? " · Lead" : ""}</span>
                 </div>
-                <span className={`roster-badge ${p.type}`}>{p.type === "ai" ? "AI" : "You"}</span>
+                <span className={`roster-badge ${p.type}`}>
+                  {p.type === "ai" ? "AI" : p.id === user?.id ? "You" : "Member"}
+                </span>
               </button>
             ))}
           </div>
@@ -239,6 +271,16 @@ export default function CommunityPage() {
           </div>
 
           <div className="community-feed">
+            {workingAgents.length > 0 && (
+              <div className="agent-working-banner">
+                {workingAgents.map((id) => (
+                  <span key={id} className="working-pill">
+                    <span className="working-dot" />
+                    {AGENT_NAMES[id] || id} is working…
+                  </span>
+                ))}
+              </div>
+            )}
             {messages.length === 0 && (
               <div className="community-welcome">
                 <p>Welcome to Community! Say hello and @everyone to kick off a team discussion.</p>
@@ -255,7 +297,7 @@ export default function CommunityPage() {
                   <div className="comm-meta">
                     <strong>{m.authorName}</strong>
                     {m.authorType === "ai" && <span className="ai-pill">AI</span>}
-                    <span className="text-caption">{new Date(m.ts).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</span>
+                    <span className="text-caption">{formatTimeIST(m.ts)}</span>
                   </div>
                   <div className="comm-text">{renderContent(m.content)}</div>
                   {m.attachments && <ChatAttachments attachments={m.attachments} />}
